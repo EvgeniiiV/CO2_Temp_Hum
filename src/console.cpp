@@ -1,0 +1,101 @@
+#include "console.h"
+
+#include <Arduino.h>
+
+#include "log.h"
+#include "scd41.h"
+#include "sensor_settings.h"
+
+static const char *TAG = "console";
+static Scd41 *g_sensor = nullptr;
+static char g_line[64];
+static size_t g_len = 0;
+
+static void printHelp() {
+  Serial.println(F("commands:\n"
+                   "  show             sensor status and settings\n"
+                   "  offset <C>       temperature offset, 0..20\n"
+                   "  alt <m>          altitude, 0..3000\n"
+                   "  asc on|off       automatic self-calibration\n"
+                   "  asctgt <ppm>     ASC baseline target, 380..500\n"
+                   "  reinit           re-initialise the sensor\n"
+                   "  reboot           restart the ESP32"));
+}
+
+static void printShow() {
+  const Co2Reading &r = g_sensor->last();
+  const SensorSettings &s = g_sensor->settings();
+  Serial.printf("status %s, errors %lu, last error '%s'\n", sensorStatusName(g_sensor->status()),
+                (unsigned long)g_sensor->errorCount(), g_sensor->lastError());
+  if (g_sensor->hasData()) {
+    Serial.printf("last: CO2 %u ppm, T %.2f C, RH %.1f %% (%lu s ago)\n", r.co2Ppm, r.tempC, r.rhPct,
+                  (unsigned long)((millis() - r.atMs) / 1000));
+  }
+  Serial.printf("settings: offset %.2f C, altitude %u m, ASC %s, ASC target %u ppm\n", s.tempOffsetC, s.altitudeM,
+                s.ascEnabled ? "on" : "off", s.ascTargetPpm);
+}
+
+// Save to NVS and apply to the sensor.
+static void commit(const SensorSettings &s) {
+  if (!settings::saveSensor(s)) {
+    Serial.println(F("NVS save failed"));
+    return;
+  }
+  Serial.println(g_sensor->applySettings(s) ? F("saved and applied") : F("saved, apply failed (will retry on re-init)"));
+}
+
+static void execute(char *line) {
+  char *cmd = strtok(line, " \t");
+  char *arg = strtok(nullptr, " \t");
+  if (!cmd) return;
+
+  SensorSettings s = g_sensor->settings();
+  if (!strcmp(cmd, "help") || !strcmp(cmd, "?")) {
+    printHelp();
+  } else if (!strcmp(cmd, "show")) {
+    printShow();
+  } else if (!strcmp(cmd, "offset") && arg) {
+    const float v = atof(arg);
+    if (!validTempOffset(v)) { Serial.println(F("offset must be 0..20 C")); return; }
+    s.tempOffsetC = v;
+    commit(s);
+  } else if (!strcmp(cmd, "alt") && arg) {
+    const long v = atol(arg);
+    if (!validAltitude(v)) { Serial.println(F("altitude must be 0..3000 m")); return; }
+    s.altitudeM = (uint16_t)v;
+    commit(s);
+  } else if (!strcmp(cmd, "asc") && arg && (!strcmp(arg, "on") || !strcmp(arg, "off"))) {
+    s.ascEnabled = !strcmp(arg, "on");
+    commit(s);
+  } else if (!strcmp(cmd, "asctgt") && arg) {
+    const long v = atol(arg);
+    if (!validAscTarget(v)) { Serial.println(F("ASC target must be 380..500 ppm")); return; }
+    s.ascTargetPpm = (uint16_t)v;
+    commit(s);
+  } else if (!strcmp(cmd, "reinit")) {
+    g_sensor->requestReinit();
+  } else if (!strcmp(cmd, "reboot")) {
+    LOGI(TAG, "rebooting");
+    Serial.flush();
+    ESP.restart();
+  } else {
+    Serial.println(F("unknown command, type 'help'"));
+  }
+}
+
+void console::begin(Scd41 &sensor) { g_sensor = &sensor; }
+
+void console::loop() {
+  while (Serial.available()) {
+    const int c = Serial.read();
+    if (c == '\r' || c == '\n') {
+      if (g_len) {
+        g_line[g_len] = '\0';
+        g_len = 0;
+        execute(g_line);
+      }
+    } else if (g_len < sizeof(g_line) - 1) {
+      g_line[g_len++] = (char)c;
+    }
+  }
+}

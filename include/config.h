@@ -35,6 +35,7 @@
 #define DEFAULT_HOSTNAME "co2"  // -> co2.local
 
 // ---------- Sensor defaults ----------
+#define DEFAULT_TEMP_OFFSET_C 4.0f  // SCD4x factory default
 #define DEFAULT_ALTITUDE_M 300
 #define DEFAULT_ASC_ENABLED true
 #define DEFAULT_ASC_TARGET_PPM 420
