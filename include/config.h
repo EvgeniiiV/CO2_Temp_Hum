@@ -31,6 +31,10 @@
 #define NTP_SERVER_1 "pool.ntp.org"
 #define NTP_SERVER_2 "time.nist.gov"
 
+// ---------- Watchdog ----------
+// Longest legitimate block is ~1 s (SCD41 stop + FRC); 15 s leaves a wide margin.
+#define WDT_TIMEOUT_S 15
+
 // ---------- Network ----------
 #define DEFAULT_HOSTNAME "co2"  // -> co2.local
 

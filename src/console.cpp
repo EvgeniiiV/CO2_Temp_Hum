@@ -2,7 +2,11 @@
 
 #include <Arduino.h>
 
+#include <WiFi.h>
+#include <time.h>
+
 #include "log.h"
+#include "net.h"
 #include "scd41.h"
 #include "sensor_settings.h"
 
@@ -19,6 +23,9 @@ static void printHelp() {
                    "  asc on|off       automatic self-calibration\n"
                    "  asctgt <ppm>     ASC baseline target, 380..500\n"
                    "  reinit           re-initialise the sensor\n"
+                   "  net              Wi-Fi / time status\n"
+                   "  portal           reboot into the Wi-Fi setup portal\n"
+                   "  wdt              hang the loop to test the watchdog\n"
                    "  reboot           restart the ESP32"));
 }
 
@@ -74,6 +81,25 @@ static void execute(char *line) {
     commit(s);
   } else if (!strcmp(cmd, "reinit")) {
     g_sensor->requestReinit();
+  } else if (!strcmp(cmd, "net")) {
+    Serial.printf("wifi %s, SSID '%s', IP %s, RSSI %d dBm, host %s.local\n", net::stateName(), WiFi.SSID().c_str(),
+                  WiFi.localIP().toString().c_str(), net::rssi(), net::hostname());
+    if (net::timeValid()) {
+      const time_t t = time(nullptr);
+      struct tm lt;
+      localtime_r(&t, &lt);
+      char buf[40];
+      strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S %Z", &lt);
+      Serial.printf("time %s\n", buf);
+    } else {
+      Serial.println(F("time not set yet"));
+    }
+  } else if (!strcmp(cmd, "portal")) {
+    net::requestPortal();
+  } else if (!strcmp(cmd, "wdt")) {
+    LOGW(TAG, "hanging the loop, watchdog should reset in ~%d s", WDT_TIMEOUT_S);
+    for (;;) {
+    }
   } else if (!strcmp(cmd, "reboot")) {
     LOGI(TAG, "rebooting");
     Serial.flush();

@@ -3,10 +3,14 @@
 #include <Wire.h>
 #include <esp_chip_info.h>
 #include <esp_flash.h>
+#include <esp_system.h>
+#include <esp_task_wdt.h>
 
+#include "board_io.h"
 #include "config.h"
 #include "console.h"
 #include "log.h"
+#include "net.h"
 #include "scd41.h"
 #include "secrets_select.h"
 #include "sensor_settings.h"
@@ -29,6 +33,41 @@ static void logChipInfo() {
        (unsigned long)(ESP.getFreeSketchSpace() / 1024));
 }
 
+static const char *resetReasonName(esp_reset_reason_t r) {
+  switch (r) {
+    case ESP_RST_POWERON: return "power-on";
+    case ESP_RST_SW: return "software";
+    case ESP_RST_PANIC: return "panic";
+    case ESP_RST_INT_WDT: return "interrupt watchdog";
+    case ESP_RST_TASK_WDT: return "task watchdog";
+    case ESP_RST_WDT: return "other watchdog";
+    case ESP_RST_BROWNOUT: return "brown-out";
+    case ESP_RST_EXT: return "external pin";
+    case ESP_RST_DEEPSLEEP: return "deep sleep";
+    default: return "other";
+  }
+}
+
+// Task watchdog: the loop task must come back within WDT_TIMEOUT_S, otherwise the
+// chip reboots. The Arduino core feeds it after every loop() pass once enabled.
+static void setupWatchdog() {
+  esp_task_wdt_config_t cfg = {};
+  cfg.timeout_ms = WDT_TIMEOUT_S * 1000;
+  cfg.idle_core_mask = (1 << 0);  // also watch the core-0 idle task (Wi-Fi / TCP side)
+  cfg.trigger_panic = true;
+  esp_task_wdt_reconfigure(&cfg);
+  enableLoopWDT();
+}
+
+static void updateLed() {
+  using board_io::LedMode;
+  LedMode m = LedMode::Off;
+  if (net::state() == net::State::Portal) m = LedMode::FastBlink;
+  else if (g_scd41.status() == SensorStatus::Error || g_scd41.status() == SensorStatus::Missing) m = LedMode::DoubleFlash;
+  else if (!net::connected()) m = LedMode::SlowBlink;
+  board_io::setLed(m);
+}
+
 static bool mountFs() {
   // formatOnFail = true: a blank or corrupted partition is formatted on first boot.
   if (!LittleFS.begin(true)) {
@@ -41,9 +80,10 @@ static bool mountFs() {
 }
 
 static void logHealth() {
-  LOGI(TAG, "health: heap free %lu B (min %lu B, max block %lu B), fs free %u KB, uptime %lu s",
+  LOGI(TAG, "health: heap free %lu B (min %lu B, max block %lu B), fs free %u KB, uptime %lu s, wifi %s %d dBm",
        (unsigned long)ESP.getFreeHeap(), (unsigned long)ESP.getMinFreeHeap(), (unsigned long)ESP.getMaxAllocHeap(),
-       (unsigned)((LittleFS.totalBytes() - LittleFS.usedBytes()) / 1024), (unsigned long)(millis() / 1000));
+       (unsigned)((LittleFS.totalBytes() - LittleFS.usedBytes()) / 1024), (unsigned long)(millis() / 1000),
+       net::stateName(), net::rssi());
 }
 
 static void logNewReading() {
@@ -68,7 +108,10 @@ void setup() {
 
   Serial.println();
   LOGI(TAG, "%s v%s (built %s %s)", FW_NAME, FW_VERSION, __DATE__, __TIME__);
+  LOGI(TAG, "reset reason: %s", resetReasonName(esp_reset_reason()));
   logChipInfo();
+  setupWatchdog();
+  board_io::begin();
   if (SECRETS_FROM_EXAMPLE) {
     LOGW(TAG, "include/secrets.h not found, using example secrets - change them before deploying");
   }
@@ -76,11 +119,16 @@ void setup() {
 
   g_scd41.begin(Wire, I2C_SDA_PIN, I2C_SCL_PIN, I2C_FREQ_HZ, settings::loadSensor());
   console::begin(g_scd41);
+  net::begin(DEFAULT_HOSTNAME, DEFAULT_TZ);  // hostname / TZ move to NVS settings in stage 4
   LOGI(TAG, "type 'help' for console commands");
 }
 
 void loop() {
+  net::loop();
   g_scd41.loop();
+  board_io::loop();
+  if (board_io::longPressed()) net::requestPortal();
+  updateLed();
   logStatusChange();
   logNewReading();
   console::loop();

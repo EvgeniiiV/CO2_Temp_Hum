@@ -1,10 +1,11 @@
 # Name,    Type, SubType,  Offset,   Size,     Flags
-# 4 MB flash: two OTA app slots of 1.375 MB, LittleFS 1.125 MB, core dump 64 KB.
+# 4 MB flash: two OTA app slots of 1.5 MB, LittleFS 960 KB.
+# The Wi-Fi/TCP/TLS stack alone is ~600 KB, so the app slots get the larger share.
+# No core dump partition: crash backtraces are printed to Serial instead.
 # The filesystem partition keeps the default label "spiffs" so that both
 # LittleFS.begin() and `pio run -t uploadfs` find it without extra settings.
 nvs,       data, nvs,      0x9000,   0x5000,
 otadata,   data, ota,      0xe000,   0x2000,
-app0,      app,  ota_0,    0x10000,  0x160000,
-app1,      app,  ota_1,    0x170000, 0x160000,
-spiffs,    data, spiffs,   0x2d0000, 0x120000,
-coredump,  data, coredump, 0x3f0000, 0x10000,
+app0,      app,  ota_0,    0x10000,  0x180000,
+app1,      app,  ota_1,    0x190000, 0x180000,
+spiffs,    data, spiffs,   0x310000, 0xf0000,

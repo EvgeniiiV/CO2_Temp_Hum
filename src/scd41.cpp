@@ -102,7 +102,8 @@ bool Scd41::writeSettingsIdle() {
 
 bool Scd41::initSensor() {
   int16_t err;
-  dev_.wakeUp();                   // never ACKed by design; harmless if already awake
+  // No wakeUp(): the sensor is never put into power-down, and wake_up is not ACKed by
+  // design, which only produces a core I2C error log line.
   dev_.stopPeriodicMeasurement();  // fails harmlessly if already idle; blocks 500 ms
   err = dev_.reinit();             // reload settings from EEPROM -> known clean state
   if (err != SCD_OK) { noteError("reinit", err); return false; }
