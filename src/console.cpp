@@ -9,6 +9,7 @@
 #include "net.h"
 #include "scd41.h"
 #include "sensor_settings.h"
+#include "shared_state.h"
 
 static const char *TAG = "console";
 static Scd41 *g_sensor = nullptr;
@@ -22,7 +23,8 @@ static void printHelp() {
                    "  alt <m>          altitude, 0..3000\n"
                    "  asc on|off       automatic self-calibration\n"
                    "  asctgt <ppm>     ASC baseline target, 380..500\n"
-                   "  reinit           re-initialise the sensor\n"
+                   "  frc <ppm>        forced recalibration (sensor in known air, >= 3 min)\n"
+                   "  reinit          re-initialise the sensor\n"
                    "  net              Wi-Fi / time status\n"
                    "  portal           reboot into the Wi-Fi setup portal\n"
                    "  wdt              hang the loop to test the watchdog\n"
@@ -42,13 +44,14 @@ static void printShow() {
                 s.ascEnabled ? "on" : "off", s.ascTargetPpm);
 }
 
-// Save to NVS and apply to the sensor.
+// Save to NVS; the loop applies it to the sensor (same path as the web UI).
 static void commit(const SensorSettings &s) {
   if (!settings::saveSensor(s)) {
     Serial.println(F("NVS save failed"));
     return;
   }
-  Serial.println(g_sensor->applySettings(s) ? F("saved and applied") : F("saved, apply failed (will retry on re-init)"));
+  shared::queueSensorSettings(s);
+  Serial.println(F("saved, applying"));
 }
 
 static void execute(char *line) {
@@ -56,7 +59,7 @@ static void execute(char *line) {
   char *arg = strtok(nullptr, " \t");
   if (!cmd) return;
 
-  SensorSettings s = g_sensor->settings();
+  SensorSettings s = shared::sensor();
   if (!strcmp(cmd, "help") || !strcmp(cmd, "?")) {
     printHelp();
   } else if (!strcmp(cmd, "show")) {
@@ -79,6 +82,11 @@ static void execute(char *line) {
     if (!validAscTarget(v)) { Serial.println(F("ASC target must be 380..500 ppm")); return; }
     s.ascTargetPpm = (uint16_t)v;
     commit(s);
+  } else if (!strcmp(cmd, "frc") && arg) {
+    const long v = atol(arg);
+    if (v < 380 || v > 2000) { Serial.println(F("FRC target must be 380..2000 ppm")); return; }
+    shared::queueFrc((uint16_t)v);
+    Serial.println(F("FRC queued, see log"));
   } else if (!strcmp(cmd, "reinit")) {
     g_sensor->requestReinit();
   } else if (!strcmp(cmd, "net")) {

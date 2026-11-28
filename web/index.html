@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Монитор CO2</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <h1>Монитор CO<sub>2</sub></h1>
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-tab="now" aria-selected="true">Сейчас</button>
+    <button role="tab" data-tab="settings" aria-selected="false">Настройки</button>
+  </nav>
+</header>
+
+<main>
+  <!-- ======================= NOW ======================= -->
+  <section id="tab-now" class="tab">
+    <div class="hero card" id="co2card">
+      <div class="label">CO<sub>2</sub></div>
+      <div class="big"><span id="co2">—</span><span class="unit">ppm</span></div>
+      <div class="level" id="co2level">нет данных</div>
+    </div>
+    <div class="grid2">
+      <div class="card metric">
+        <div class="label">Температура</div>
+        <div class="mid"><span id="temp">—</span><span class="unit">°C</span></div>
+      </div>
+      <div class="card metric">
+        <div class="label">Влажность</div>
+        <div class="mid"><span id="rh">—</span><span class="unit">%</span></div>
+      </div>
+    </div>
+    <div id="probes" class="grid2"></div>
+    <div class="card meta">
+      <div><span>Последнее измерение</span><b id="m-time">—</b></div>
+      <div><span>Датчик CO<sub>2</sub></span><b id="m-sensor">—</b></div>
+      <div><span>Wi-Fi</span><b id="m-wifi">—</b></div>
+      <div><span>Работает</span><b id="m-uptime">—</b></div>
+    </div>
+  </section>
+
+  <!-- ======================= SETTINGS ======================= -->
+  <section id="tab-settings" class="tab" hidden>
+    <form id="f-co2" class="card form">
+      <h2>Пороги CO<sub>2</sub>, ppm</h2>
+      <p class="hint">Цвет показаний: зелёный ниже первого порога, жёлтый, оранжевый, красный выше третьего.</p>
+      <div class="row3">
+        <label>Хорошо до<input type="number" name="good" min="400" max="5000" required></label>
+        <label>Норма до<input type="number" name="fair" min="400" max="5000" required></label>
+        <label>Плохо до<input type="number" name="poor" min="400" max="5000" required></label>
+      </div>
+      <button type="submit">Сохранить</button>
+    </form>
+
+    <form id="f-sensor" class="card form">
+      <h2>Датчик SCD41</h2>
+      <label>Температурная поправка, °C
+        <input type="number" name="temp_offset" min="0" max="20" step="0.01" required>
+      </label>
+      <p class="hint">Сколько датчик вычитает из своей температуры (самонагрев). Новая поправка =
+        показание − эталон + текущая поправка. По умолчанию 4.0.</p>
+      <label>Высота над уровнем моря, м
+        <input type="number" name="altitude" min="0" max="3000" required>
+      </label>
+      <label class="check"><input type="checkbox" name="asc"> Автокалибровка (ASC)</label>
+      <p class="hint">ASC считает минимум CO<sub>2</sub> за ~7 суток равным «наружному воздуху». Работает, только если
+        комната хотя бы раз в неделю проветривается до уличного уровня. Иначе выключите и калибруйте вручную.</p>
+      <label>Целевое значение ASC, ppm
+        <input type="number" name="asc_target" min="380" max="500" required>
+      </label>
+      <p class="hint">Изменение настроек перезапускает измерения (около 20 с прогрева).</p>
+      <button type="submit">Сохранить</button>
+    </form>
+
+    <form id="f-net" class="card form">
+      <h2>Сеть и время</h2>
+      <label>Имя хоста (адрес <span id="host-preview">co2</span>.local)
+        <input name="hostname" pattern="[a-z0-9]([a-z0-9\-]{0,30}[a-z0-9])?" maxlength="32" required>
+      </label>
+      <label>Часовой пояс
+        <select id="tz-preset">
+          <option value="EST5EDT,M3.2.0,M11.1.0">США, Восток (Нью-Йорк, Питтсбург)</option>
+          <option value="CST6CDT,M3.2.0,M11.1.0">США, Центр (Чикаго)</option>
+          <option value="MST7MDT,M3.2.0,M11.1.0">США, Горы (Денвер)</option>
+          <option value="MST7">США, Аризона</option>
+          <option value="PST8PDT,M3.2.0,M11.1.0">США, Запад (Лос-Анджелес)</option>
+          <option value="GMT0BST,M3.5.0/1,M10.5.0">Великобритания</option>
+          <option value="CET-1CEST,M3.5.0,M10.5.0/3">Центральная Европа</option>
+          <option value="EET-2EEST,M3.5.0/3,M10.5.0/4">Восточная Европа</option>
+          <option value="MSK-3">Москва</option>
+          <option value="">Другой (строка POSIX TZ)…</option>
+        </select>
+      </label>
+      <label id="tz-custom-wrap" hidden>Строка POSIX TZ
+        <input name="tz" maxlength="63">
+      </label>
+      <p class="hint">Изменение имени хоста или часового пояса применяется после перезагрузки.</p>
+      <button type="submit">Сохранить</button>
+    </form>
+
+    <form id="f-access" class="card form">
+      <h2>Доступ</h2>
+      <label class="check"><input type="checkbox" name="read_public"> Просмотр показаний без пароля</label>
+      <p class="hint">Изменение настроек, калибровка и сброс всегда требуют пароль (пользователь <b>admin</b>).</p>
+      <button type="submit">Сохранить</button>
+    </form>
+
+    <form id="f-pass" class="card form">
+      <h2>Смена пароля</h2>
+      <label>Новый пароль<input type="password" name="new" minlength="8" maxlength="64" autocomplete="new-password" required></label>
+      <label>Ещё раз<input type="password" name="new2" minlength="8" maxlength="64" autocomplete="new-password" required></label>
+      <button type="submit">Сменить пароль</button>
+    </form>
+
+    <form id="f-hist" class="card form">
+      <h2>История</h2>
+      <label>Срок хранения, суток
+        <input type="number" name="history_days" min="1" max="30" required>
+      </label>
+      <p class="hint">Запись истории появится на следующем этапе.</p>
+      <button type="submit">Сохранить</button>
+    </form>
+
+    <div class="card form">
+      <h2>Устройство</h2>
+      <div class="meta">
+        <div><span>Прошивка</span><b id="d-fw">—</b></div>
+        <div><span>Сборка</span><b id="d-build">—</b></div>
+        <div><span>IP / MAC</span><b id="d-ip">—</b></div>
+        <div><span>Свободная память</span><b id="d-heap">—</b></div>
+        <div><span>Файловая система</span><b id="d-fs">—</b></div>
+        <div><span>Причина последнего старта</span><b id="d-reset">—</b></div>
+      </div>
+      <div class="buttons">
+        <button type="button" id="b-wifi" class="secondary">Сменить Wi-Fi…</button>
+        <button type="button" id="b-reboot" class="danger">Перезагрузить</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="/app.js"></script>
+</body>
+</html>

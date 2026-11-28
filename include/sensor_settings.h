@@ -14,6 +14,11 @@ struct SensorSettings {
   uint16_t ascTargetPpm = DEFAULT_ASC_TARGET_PPM;  // ASC baseline (fresh air) concentration
 };
 
+inline bool operator==(const SensorSettings &a, const SensorSettings &b) {
+  return a.tempOffsetC == b.tempOffsetC && a.altitudeM == b.altitudeM && a.ascEnabled == b.ascEnabled &&
+         a.ascTargetPpm == b.ascTargetPpm;
+}
+
 // Limits from the SCD4x datasheet / library documentation.
 constexpr float TEMP_OFFSET_MIN_C = 0.0f;   // recommended range 0..20 C
 constexpr float TEMP_OFFSET_MAX_C = 20.0f;

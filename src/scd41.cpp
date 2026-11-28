@@ -149,6 +149,37 @@ bool Scd41::applySettings(const SensorSettings &s) {
   return true;
 }
 
+bool Scd41::forceRecalibration(uint16_t targetPpm, int16_t &correctionPpm) {
+  if (!frcReady()) {
+    snprintf(lastError_, sizeof(lastError_), "FRC: sensor must measure >= %lu s first",
+             (unsigned long)(FRC_MIN_RUN_MS / 1000));
+    return false;
+  }
+  dev_.stopPeriodicMeasurement();  // FRC is only accepted in idle mode; blocks 500 ms
+  uint16_t raw = 0xFFFF;
+  int16_t err = dev_.performForcedRecalibration(targetPpm, raw);
+  bool ok = false;
+  if (err != SCD_OK) {
+    noteError("FRC", err);
+  } else if (raw == 0xFFFF) {
+    snprintf(lastError_, sizeof(lastError_), "FRC rejected by sensor");
+    totalErrors_++;
+  } else {
+    correctionPpm = (int16_t)((int32_t)raw - 0x8000);
+    ok = true;
+    LOGW(TAG, "FRC to %u ppm done, correction %+d ppm", targetPpm, correctionPpm);
+  }
+  err = dev_.startPeriodicMeasurement();
+  if (err != SCD_OK) {
+    noteError("start", err);
+    enterRecovery("restart after FRC failed");
+    return false;
+  }
+  measuringSince_ = millis();
+  lastDataAt_ = measuringSince_;
+  return ok;
+}
+
 void Scd41::loop() {
   const uint32_t now = millis();
 

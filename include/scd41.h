@@ -38,6 +38,14 @@ class Scd41 {
   // Apply new settings: stops measurement (~500 ms), writes changed values to the
   // sensor RAM (never persist_settings), restarts measurement.
   bool applySettings(const SensorSettings &s);
+  // Forced recalibration to a known CO2 concentration (sensor in fresh outdoor air: ~420).
+  // Requires >= FRC_MIN_RUN_MS of uninterrupted periodic measurement. Blocks ~1 s
+  // (stop 500 ms + FRC 400 ms), then restarts measurement. The correction is kept by
+  // the sensor itself. On success correctionPpm is the applied shift.
+  bool forceRecalibration(uint16_t targetPpm, int16_t &correctionPpm);
+  static constexpr uint32_t FRC_MIN_RUN_MS = 180000;
+  bool frcReady() const { return state_ == State::Measuring && millis() - measuringSince_ >= FRC_MIN_RUN_MS; }
+
   // Force re-initialisation on the next loop().
   void requestReinit() { reinitRequested_ = true; }
 
