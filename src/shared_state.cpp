@@ -13,6 +13,9 @@ static bool g_sensorPending = false;
 static PendingAction g_action = PendingAction::None;
 static uint32_t g_actionAt = 0;
 static FrcStatus g_frc;
+static ProbeSettings g_probeSettings[MAX_PROBES];
+static bool g_probePending[MAX_PROBES] = {};
+static bool g_rescan = false;
 
 namespace {
 struct Lock {
@@ -36,6 +39,7 @@ void shared::publishLive(const Scd41 &s) {
   n.errorCount = s.errorCount();
   n.serial = s.serial();
   n.measuringSinceMs = s.measuringSinceMs();
+  for (uint8_t i = 0; i < MAX_PROBES; i++) n.probes[i] = probes::reading(i);
   Lock l;
   g_live = n;
 }
@@ -66,6 +70,43 @@ bool shared::takePendingFrc(uint16_t &targetPpm) {
 void shared::setFrcResult(const FrcStatus &r) {
   Lock l;
   g_frc = r;
+}
+
+bool shared::takePendingProbeSettings(uint8_t idx, ProbeSettings &out) {
+  Lock l;
+  if (idx >= MAX_PROBES || !g_probePending[idx]) return false;
+  g_probePending[idx] = false;
+  out = g_probeSettings[idx];
+  return true;
+}
+
+bool shared::takePendingRescan() {
+  Lock l;
+  const bool r = g_rescan;
+  g_rescan = false;
+  return r;
+}
+
+void shared::setProbeSettings(uint8_t idx, const ProbeSettings &s) {
+  Lock l;
+  if (idx < MAX_PROBES && !g_probePending[idx]) g_probeSettings[idx] = s;
+}
+
+ProbeSettings shared::probeSettings(uint8_t idx) {
+  Lock l;
+  return g_probeSettings[idx < MAX_PROBES ? idx : 0];
+}
+
+void shared::queueProbeSettings(uint8_t idx, const ProbeSettings &s) {
+  Lock l;
+  if (idx >= MAX_PROBES) return;
+  g_probeSettings[idx] = s;
+  g_probePending[idx] = true;
+}
+
+void shared::queueRescan() {
+  Lock l;
+  g_rescan = true;
 }
 
 FrcStatus shared::frc() {

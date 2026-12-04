@@ -16,6 +16,7 @@ struct AppSettings {
   char tz[64] = DEFAULT_TZ;
   bool readPublic = true;  // GET of readings without password
   uint8_t historyDays = DEFAULT_HISTORY_DAYS;
+  uint8_t probeResolution = DEFAULT_PROBE_RESOLUTION;  // DS18B20 bits, 9..12
 };
 
 bool operator==(const AppSettings &a, const AppSettings &b);

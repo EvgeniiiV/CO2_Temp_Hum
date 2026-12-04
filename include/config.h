@@ -17,14 +17,24 @@
 #define I2C_SCL_PIN 22
 #define I2C_FREQ_HZ 100000  // SCD41 supports up to 400 kHz; 100 kHz is safer on breadboard wires
 
-// ---------- 1-Wire (DS18B20 probes) ----------
-// Do not use strapping pins (0, 2, 12, 15) or input-only pins (34-39).
-#define ONEWIRE_PIN 4
+// ---------- DS18B20 probes ----------
+// One probe per pin ("socket"), so a probe and its LED always belong to a physical connector.
+// Each data line needs its own 4.7 kOhm pull-up to 3.3 V; probes powered from VDD (not parasitic).
+// Do not use strapping pins (0, 2, 5, 12, 15) or input-only pins (34-39).
+// To add a socket: append a data pin and an LED pin (-1 = no LED) and raise MAX_PROBES.
 #define MAX_PROBES 2
+constexpr int8_t PROBE_PINS[MAX_PROBES] = {4, 16};
+constexpr int8_t PROBE_LED_PINS[MAX_PROBES] = {25, 26};
+#define PROBE_POLL_MS 5000
+#define DEFAULT_PROBE_RESOLUTION 12  // bits, 9..12 (conversion 94..750 ms)
 
-// ---------- Buttons / LED ----------
-#define BUTTON_PIN 0   // BOOT button, active low, read only after boot
-#define LED_PIN 2      // on-board LED of most ESP32 DevKit boards
+// ---------- Buttons / LEDs ----------
+#define BUTTON_PIN 0     // BOOT button, active low, read only after boot
+#define LED_PIN 2        // system LED (Wi-Fi / portal); on-board on some DevKits, optional
+// CO2 "traffic light" (external LEDs, each via 330 Ohm..1 kOhm to GND). -1 = not fitted.
+#define CO2_LED_GREEN_PIN 27
+#define CO2_LED_YELLOW_PIN 32
+#define CO2_LED_RED_PIN 33
 
 // ---------- Time ----------
 #define DEFAULT_TZ "EST5EDT,M3.2.0,M11.1.0"

@@ -51,6 +51,20 @@ function co2Level(v, lv) {
   return LEVELS[3];
 }
 
+const PROBE_STATUS = { absent: 'не подключён', starting: 'запуск…', ok: 'в норме', error: 'ошибка' };
+
+function fmtT(v) { return (Math.round(v * 10) / 10).toFixed(1); }
+
+function probeSubText(p) {
+  if (p.status === 'absent') return ['не подключён', false];
+  if (p.status === 'error') return ['ошибка' + (p.error ? ': ' + p.error : ''), true];
+  if (p.status === 'starting') return ['запуск…', false];
+  if (p.alarm === 'high') return ['выше порога', true];
+  if (p.alarm === 'low') return ['ниже порога', true];
+  if (p.age_s > 30) return ['устарело', true];
+  return ['', false];
+}
+
 // ---------------------------------------------------------------- tabs
 
 function showTab(name) {
@@ -82,6 +96,7 @@ async function refreshNow() {
       card.dataset.level = '';
       $('#co2level').textContent = 'нет данных';
     }
+    renderProbeCards(d.probes || []);
     const st = $('#m-sensor');
     st.textContent = (SENSOR_STATUS[d.sensor] || d.sensor) + (d.sensor_error ? ' — ' + d.sensor_error : '');
     st.className = d.sensor === 'ok' ? '' : 'err';
@@ -89,6 +104,26 @@ async function refreshNow() {
     $('#m-sensor').textContent = 'нет связи с устройством';
     $('#m-sensor').className = 'err';
   }
+}
+
+function renderProbeCards(list) {
+  const box = $('#probes');
+  list.forEach((p) => {
+    let card = box.querySelector('[data-id="' + p.id + '"]');
+    if (!card) {
+      card = $('#tpl-probe-card').content.firstElementChild.cloneNode(true);
+      card.dataset.id = p.id;
+      box.appendChild(card);
+    }
+    card.querySelector('.p-name').textContent = p.name;
+    card.querySelector('.p-temp').textContent = p.temp !== undefined ? fmtT(p.temp) : '—';
+    const [text, bad] = probeSubText(p);
+    const sub = card.querySelector('.p-sub');
+    sub.textContent = text;
+    sub.className = 'p-sub' + (bad ? ' err' : '');
+    card.classList.toggle('absent', p.status === 'absent');
+    card.dataset.alarm = p.temp !== undefined ? p.alarm : 'none';
+  });
 }
 
 async function refreshStatus() {
@@ -108,7 +143,7 @@ async function refreshStatus() {
 // ---------------------------------------------------------------- settings tab
 
 function fillForm(id, values) {
-  const f = $(id);
+  const f = typeof id === 'string' ? $(id) : id;
   for (const [k, v] of Object.entries(values)) {
     const el = f.elements[k];
     if (!el) continue;
@@ -134,11 +169,73 @@ async function loadSettings() {
     setTz(s.tz);
     fillForm('#f-access', s);
     fillForm('#f-hist', s);
+    loadProbes(true);
   } catch (e) {
     toast(e.message, true);
   }
   refreshStatus();
 }
+
+// ---------------------------------------------------------------- probes (settings)
+
+function probeInfo(p) {
+  const parts = ['GPIO' + p.pin];
+  if (p.rom) parts.push('ROM ' + p.rom);
+  if (p.raw !== undefined) parts.push('без поправки ' + p.raw.toFixed(2) + ' °C');
+  if (p.multiple) parts.push('в гнезде больше одного устройства!');
+  if (p.errors) parts.push('ошибок чтения: ' + p.errors);
+  return parts.join(' · ');
+}
+
+function updateProbeForm(f, p) {
+  f.querySelector('.p-title').textContent = 'Гнездо ' + p.id;
+  const st = f.querySelector('.p-state');
+  st.textContent = '— ' + (PROBE_STATUS[p.status] || p.status) +
+    (p.temp !== undefined ? ', ' + p.temp.toFixed(2) + ' °C' : '') + (p.error && p.status !== 'ok' ? ' (' + p.error + ')' : '');
+  st.className = 'p-state' + (p.status === 'error' ? ' err' : '');
+  f.querySelector('.p-info').textContent = probeInfo(p);
+}
+
+async function loadProbes(fillValues) {
+  try {
+    const d = await api('/api/probes');
+    $('#f-pres').elements.probe_resolution.value = d.resolution;
+    const box = $('#probe-forms');
+    d.probes.forEach((p) => {
+      let f = box.querySelector('[data-id="' + p.id + '"]');
+      const isNew = !f;
+      if (isNew) {
+        f = $('#tpl-probe-form').content.firstElementChild.cloneNode(true);
+        f.dataset.id = p.id;
+        box.appendChild(f);
+        onSubmit(f, (el) => {
+          const body = {
+            name: el.name.value.trim(), offset: +el.offset.value,
+            alarm_lo_on: el.alarm_lo_on.checked, alarm_lo: +el.alarm_lo.value,
+            alarm_hi_on: el.alarm_hi_on.checked, alarm_hi: +el.alarm_hi.value,
+          };
+          if (body.alarm_lo_on && body.alarm_hi_on && !(body.alarm_lo < body.alarm_hi)) {
+            toast('Нижний порог должен быть меньше верхнего', true);
+            return null;
+          }
+          return body;
+        }, null, '/api/probes/' + p.id);
+      }
+      if (isNew || fillValues) fillForm(f, p);
+      updateProbeForm(f, p);
+    });
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+$('#b-rescan').addEventListener('click', async () => {
+  try {
+    await api('/api/probes/rescan', {});
+    toast('Поиск щупов…');
+    setTimeout(() => loadProbes(false), 6000);
+  } catch (e) { toast(e.message, true); }
+});
 
 $('#tz-preset').addEventListener('change', (e) => {
   const v = e.target.value;
@@ -147,9 +244,9 @@ $('#tz-preset').addEventListener('change', (e) => {
 });
 $('#f-net').elements.hostname.addEventListener('input', (e) => { $('#host-preview').textContent = e.target.value || '…'; });
 
-async function save(body, okMsg) {
+async function save(body, okMsg, path) {
   try {
-    const r = await api('/api/settings', body);
+    const r = await api(path || '/api/settings', body);
     toast(r.reboot_required ? 'Сохранено. Применится после перезагрузки' : (okMsg || 'Сохранено'));
     return r;
   } catch (e) {
@@ -158,13 +255,14 @@ async function save(body, okMsg) {
   }
 }
 
-function onSubmit(id, build, okMsg) {
-  $(id).addEventListener('submit', async (e) => {
+function onSubmit(id, build, okMsg, path) {
+  const form = typeof id === 'string' ? $(id) : id;
+  form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const btn = e.target.querySelector('button[type="submit"]');
     btn.disabled = true;
     const body = build(e.target.elements);
-    if (body) await save(body, okMsg);
+    if (body) await save(body, okMsg, path);
     btn.disabled = false;
   });
 }
@@ -187,6 +285,7 @@ onSubmit('#f-net', (el) => {
 });
 onSubmit('#f-access', (el) => ({ read_public: el.read_public.checked }));
 onSubmit('#f-hist', (el) => ({ history_days: +el.history_days.value }));
+onSubmit('#f-pres', (el) => ({ probe_resolution: +el.probe_resolution.value }));
 
 $('#f-pass').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -229,4 +328,6 @@ refreshNow();
 refreshStatus();
 setInterval(() => { if (!document.hidden) refreshNow(); }, NOW_PERIOD_MS);
 setInterval(() => { if (!document.hidden) refreshStatus(); }, STATUS_PERIOD_MS);
+// live state lines of the probe forms (values the user is editing are left alone)
+setInterval(() => { if (!document.hidden && !$('#tab-settings').hidden) loadProbes(false); }, 10000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { refreshNow(); refreshStatus(); } });

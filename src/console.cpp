@@ -7,6 +7,7 @@
 
 #include "log.h"
 #include "net.h"
+#include "probes.h"
 #include "scd41.h"
 #include "sensor_settings.h"
 #include "shared_state.h"
@@ -25,10 +26,25 @@ static void printHelp() {
                    "  asctgt <ppm>     ASC baseline target, 380..500\n"
                    "  frc <ppm>        forced recalibration (sensor in known air, >= 3 min)\n"
                    "  reinit          re-initialise the sensor\n"
+                   "  probes           DS18B20 sockets: status, ROM, values\n"
+                   "  rescan           re-detect DS18B20 probes\n"
                    "  net              Wi-Fi / time status\n"
                    "  portal           reboot into the Wi-Fi setup portal\n"
                    "  wdt              hang the loop to test the watchdog\n"
                    "  reboot           restart the ESP32"));
+}
+
+static void printProbes() {
+  for (uint8_t i = 0; i < MAX_PROBES; i++) {
+    const ProbeReading &r = probes::reading(i);
+    const ProbeSettings &s = probes::settings(i);
+    Serial.printf("socket %u GPIO%d '%s': %s, ROM %08lx%08lx%s, errors %lu", i + 1, PROBE_PINS[i], s.name,
+                  probeStatusName(r.status), (unsigned long)(r.rom >> 32), (unsigned long)(r.rom & 0xFFFFFFFFUL),
+                  r.multiple ? " (+more devices!)" : "", (unsigned long)r.errors);
+    if (r.hasValue) Serial.printf(", %.2f C (raw %.4f, offset %+.2f)", r.tempC, r.rawC, s.offsetC);
+    if (r.lastError[0]) Serial.printf(", last error '%s'", r.lastError);
+    Serial.println();
+  }
 }
 
 static void printShow() {
@@ -89,6 +105,10 @@ static void execute(char *line) {
     Serial.println(F("FRC queued, see log"));
   } else if (!strcmp(cmd, "reinit")) {
     g_sensor->requestReinit();
+  } else if (!strcmp(cmd, "probes")) {
+    printProbes();
+  } else if (!strcmp(cmd, "rescan")) {
+    shared::queueRescan();
   } else if (!strcmp(cmd, "net")) {
     Serial.printf("wifi %s, SSID '%s', IP %s, RSSI %d dBm, host %s.local\n", net::stateName(), WiFi.SSID().c_str(),
                   WiFi.localIP().toString().c_str(), net::rssi(), net::hostname());

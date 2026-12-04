@@ -11,7 +11,10 @@
 
 #include "auth.h"
 #include "log.h"
+#include "ds18b20_parse.h"
 #include "net.h"
+#include "probe_settings.h"
+#include "probes.h"
 #include "shared_state.h"
 #include "sysinfo.h"
 #include "version.h"
@@ -67,6 +70,108 @@ static void serveAsset(AsyncWebServerRequest *req, const WebAsset &a) {
   req->send(res);
 }
 
+// ------------------------------------------------------------------ probes
+
+static const char *alarmName(ProbeAlarm a) {
+  switch (a) {
+    case ProbeAlarm::Low: return "low";
+    case ProbeAlarm::High: return "high";
+    case ProbeAlarm::None: break;
+  }
+  return "none";
+}
+
+// full = settings and diagnostics too (GET /api/probes), otherwise what the "now" tab needs.
+static void fillProbe(JsonObject o, uint8_t idx, const ProbeReading &r, const ProbeSettings &ps, bool full) {
+  o["id"] = idx + 1;
+  o["name"] = String(ps.name);
+  o["status"] = probeStatusName(r.status);
+  if (r.hasValue) {
+    o["temp"] = round2(r.tempC);
+    o["age_s"] = (millis() - r.atMs) / 1000;
+  }
+  o["alarm"] = alarmName(r.alarm);
+  if (r.lastError[0] && r.status != ProbeStatus::Ok) o["error"] = String(r.lastError);
+  if (!full) return;
+  o["pin"] = PROBE_PINS[idx];
+  if (r.hasValue) o["raw"] = round2(r.rawC);
+  char rom[20] = "";
+  if (r.rom) {
+    snprintf(rom, sizeof(rom), "%08lx%08lx", (unsigned long)(r.rom >> 32), (unsigned long)(r.rom & 0xFFFFFFFFUL));
+  }
+  o["rom"] = String(rom);
+  o["multiple"] = r.multiple;
+  o["errors"] = r.errors;
+  o["offset"] = round2(ps.offsetC);
+  o["alarm_lo_on"] = ps.alarmLoEnabled;
+  o["alarm_lo"] = round2(ps.alarmLo);
+  o["alarm_hi_on"] = ps.alarmHiEnabled;
+  o["alarm_hi"] = round2(ps.alarmHi);
+}
+
+static void handleGetProbes(AsyncWebServerRequest *req) {
+  if (!allowRead(req)) return;
+  const LiveSnapshot s = shared::live();
+  JsonDocument doc;
+  doc["resolution"] = shared::app().probeResolution;
+  JsonArray arr = doc["probes"].to<JsonArray>();
+  for (uint8_t i = 0; i < MAX_PROBES; i++) fillProbe(arr.add<JsonObject>(), i, s.probes[i], shared::probeSettings(i), true);
+  sendJson(req, 200, doc);
+}
+
+static void handleRescan(AsyncWebServerRequest *req) {
+  if (!auth::require(req)) return;
+  shared::queueRescan();
+  JsonDocument doc;
+  doc["ok"] = true;
+  sendJson(req, 200, doc);
+}
+
+// POST /api/probes/<n>: partial update of name, offset, alarm_lo_on, alarm_lo, alarm_hi_on, alarm_hi.
+static void handlePostProbe(AsyncWebServerRequest *req, JsonVariant &body, uint8_t idx) {
+  if (!auth::require(req)) return;
+  if (!body.is<JsonObject>()) return sendError(req, 400, "ожидается JSON-объект");
+  JsonObject in = body.as<JsonObject>();
+  ProbeSettings ps = shared::probeSettings(idx);
+
+  if (!in["name"].isNull()) {
+    String n = in["name"].as<String>();
+    n.trim();
+    if (!validProbeName(n.c_str())) return sendError(req, 400, "имя щупа: от 1 до ~20 символов");
+    strlcpy(ps.name, n.c_str(), sizeof(ps.name));
+  }
+  if (!in["offset"].isNull()) {
+    if (!in["offset"].is<float>()) return sendError(req, 400, "поправка: число");
+    const float v = in["offset"].as<float>();
+    if (!validProbeOffset(v)) return sendError(req, 400, "поправка щупа: −10..+10 °C");
+    ps.offsetC = v;
+  }
+  const char *boolKeys[] = {"alarm_lo_on", "alarm_hi_on"};
+  bool *boolDst[] = {&ps.alarmLoEnabled, &ps.alarmHiEnabled};
+  const char *numKeys[] = {"alarm_lo", "alarm_hi"};
+  float *numDst[] = {&ps.alarmLo, &ps.alarmHi};
+  for (uint8_t k = 0; k < 2; k++) {
+    if (!in[boolKeys[k]].isNull()) {
+      if (!in[boolKeys[k]].is<bool>()) return sendError(req, 400, "включение порога: true/false");
+      *boolDst[k] = in[boolKeys[k]].as<bool>();
+    }
+    if (!in[numKeys[k]].isNull()) {
+      if (!in[numKeys[k]].is<float>()) return sendError(req, 400, "порог: число");
+      *numDst[k] = in[numKeys[k]].as<float>();
+    }
+  }
+  if (!validProbeAlarms(ps.alarmLoEnabled, ps.alarmLo, ps.alarmHiEnabled, ps.alarmHi)) {
+    return sendError(req, 400, "пороги: −55..+125 °C, нижний меньше верхнего");
+  }
+  shared::queueProbeSettings(idx, ps);  // saved to NVS and applied by the loop
+  LOGI(TAG, "probe %u settings updated", idx + 1);
+
+  JsonDocument doc;
+  doc["ok"] = true;
+  fillProbe(doc["probe"].to<JsonObject>(), idx, shared::live().probes[idx], ps, true);
+  sendJson(req, 200, doc);
+}
+
 // ------------------------------------------------------------------ API: read
 
 static void handleNow(AsyncWebServerRequest *req) {
@@ -90,7 +195,8 @@ static void handleNow(AsyncWebServerRequest *req) {
   lv["good"] = app.co2Good;
   lv["fair"] = app.co2Fair;
   lv["poor"] = app.co2Poor;
-  doc["probes"].to<JsonArray>();  // DS18B20 probes arrive in stage 5
+  JsonArray pr = doc["probes"].to<JsonArray>();
+  for (uint8_t i = 0; i < MAX_PROBES; i++) fillProbe(pr.add<JsonObject>(), i, s.probes[i], shared::probeSettings(i), false);
   sendJson(req, 200, doc);
 }
 
@@ -157,6 +263,7 @@ static void fillSettings(JsonObject doc) {
   doc["tz"] = String(a.tz);
   doc["read_public"] = a.readPublic;
   doc["history_days"] = a.historyDays;
+  doc["probe_resolution"] = a.probeResolution;
 }
 
 static void handleGetSettings(AsyncWebServerRequest *req) {
@@ -230,6 +337,13 @@ static void handlePostSettings(AsyncWebServerRequest *req, JsonVariant &body) {
     const int32_t v = in["history_days"].as<int>();
     if (!validHistoryDays(v)) return sendError(req, 400, "срок хранения: 1..30 суток");
     a.historyDays = v;
+  }
+
+  if (!in["probe_resolution"].isNull()) {
+    if (!in["probe_resolution"].is<int>()) return sendError(req, 400, "разрешение щупов: целое число");
+    const int32_t v = in["probe_resolution"].as<int>();
+    if (!ds18b20::validResolution(v)) return sendError(req, 400, "разрешение щупов: 9..12 бит");
+    a.probeResolution = v;
   }
 
   const bool sensorChanged = !(s == oldS);
@@ -327,6 +441,17 @@ void web::begin() {
   frcPost->setMethod(HTTP_POST);
   frcPost->setMaxContentLength(128);
   g_server->addHandler(frcPost);
+
+  g_server->on("/api/probes", HTTP_GET, handleGetProbes);
+  g_server->on("/api/probes/rescan", HTTP_POST, handleRescan);
+  for (uint8_t i = 0; i < MAX_PROBES; i++) {
+    static char paths[MAX_PROBES][20];
+    snprintf(paths[i], sizeof(paths[i]), "/api/probes/%u", (unsigned)(i + 1));
+    auto *h = new AsyncCallbackJsonWebHandler(paths[i], [i](AsyncWebServerRequest *r, JsonVariant &b) { handlePostProbe(r, b, i); });
+    h->setMethod(HTTP_POST);
+    h->setMaxContentLength(512);
+    g_server->addHandler(h);
+  }
 
   g_server->on("/api/reboot", HTTP_POST, [](AsyncWebServerRequest *r) { handleAction(r, PendingAction::Reboot); });
   g_server->on("/api/wifi/portal", HTTP_POST, [](AsyncWebServerRequest *r) { handleAction(r, PendingAction::Portal); });

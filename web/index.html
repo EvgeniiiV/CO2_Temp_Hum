@@ -76,6 +76,27 @@
       <button type="submit">Сохранить</button>
     </form>
 
+    <div class="card form">
+      <h2>Щупы DS18B20</h2>
+      <p class="hint">У каждого гнезда свой щуп и свой светодиод. Название и пороги относятся к гнезду, поправка —
+        к самому щупу: если вставить в гнездо другой щуп, поправка обнулится.</p>
+      <div id="probe-forms"></div>
+      <form id="f-pres" class="probe-common">
+        <label>Разрешение (для всех щупов)
+          <select name="probe_resolution">
+            <option value="9">9 бит — шаг 0.5 °C</option>
+            <option value="10">10 бит — шаг 0.25 °C</option>
+            <option value="11">11 бит — шаг 0.125 °C</option>
+            <option value="12">12 бит — шаг 0.0625 °C</option>
+          </select>
+        </label>
+        <div class="buttons">
+          <button type="submit">Сохранить</button>
+          <button type="button" id="b-rescan" class="secondary">Пересканировать</button>
+        </div>
+      </form>
+    </div>
+
     <form id="f-net" class="card form">
       <h2>Сеть и время</h2>
       <label>Имя хоста (адрес <span id="host-preview">co2</span>.local)
@@ -142,6 +163,35 @@
     </div>
   </section>
 </main>
+
+<template id="tpl-probe-card">
+  <div class="card metric probe">
+    <div class="label p-name"></div>
+    <div class="mid"><span class="p-temp">—</span><span class="unit">°C</span></div>
+    <div class="p-sub"></div>
+  </div>
+</template>
+
+<template id="tpl-probe-form">
+  <form class="probe-form">
+    <h3><span class="p-title"></span> <span class="p-state"></span></h3>
+    <p class="hint p-info"></p>
+    <label>Название<input name="name" maxlength="23" required></label>
+    <label>Поправка, °C<input type="number" name="offset" min="-10" max="10" step="0.01" required></label>
+    <p class="hint">Поправка = эталон − «без поправки». Сравнивайте, положив щуп рядом с эталонным термометром.</p>
+    <div class="row2">
+      <div>
+        <label class="check"><input type="checkbox" name="alarm_lo_on"> Нижний порог</label>
+        <input type="number" name="alarm_lo" min="-55" max="125" step="0.1" aria-label="Нижний порог, °C">
+      </div>
+      <div>
+        <label class="check"><input type="checkbox" name="alarm_hi_on"> Верхний порог</label>
+        <input type="number" name="alarm_hi" min="-55" max="125" step="0.1" aria-label="Верхний порог, °C">
+      </div>
+    </div>
+    <button type="submit">Сохранить</button>
+  </form>
+</template>
 
 <div id="toast" role="status" aria-live="polite"></div>
 <script src="/app.js"></script>

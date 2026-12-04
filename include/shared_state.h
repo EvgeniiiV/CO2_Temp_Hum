@@ -7,6 +7,8 @@
 #include <stdint.h>
 
 #include "app_settings.h"
+#include "probe_settings.h"
+#include "probes.h"
 #include "scd41.h"
 #include "sensor_settings.h"
 
@@ -18,6 +20,7 @@ struct LiveSnapshot {
   uint32_t errorCount = 0;
   uint64_t serial = 0;
   uint32_t measuringSinceMs = 0;
+  ProbeReading probes[MAX_PROBES];
 };
 
 struct FrcStatus {
@@ -39,6 +42,11 @@ void publishLive(const Scd41 &sensor);
 // Returns true (once) if the web side asked to apply new sensor settings.
 bool takePendingSensorSettings(SensorSettings &out);
 PendingAction takePendingAction();
+// Returns true (once per request) if new settings for probe socket idx are waiting.
+bool takePendingProbeSettings(uint8_t idx, ProbeSettings &out);
+bool takePendingRescan();
+// The driver changed or applied probe settings: refresh the copy the web side reads.
+void setProbeSettings(uint8_t idx, const ProbeSettings &s);
 // Returns true (once) with the target if a forced recalibration was requested.
 bool takePendingFrc(uint16_t &targetPpm);
 void setFrcResult(const FrcStatus &r);
@@ -48,11 +56,14 @@ LiveSnapshot live();
 AppSettings app();
 SensorSettings sensor();
 FrcStatus frc();
+ProbeSettings probeSettings(uint8_t idx);
 
 // --- web side (values already validated and saved to NVS) ---
 void setApp(const AppSettings &s);
 void queueSensorSettings(const SensorSettings &s);
 void queueAction(PendingAction a, uint32_t delayMs);
 void queueFrc(uint16_t targetPpm);
+void queueProbeSettings(uint8_t idx, const ProbeSettings &s);
+void queueRescan();
 
 }  // namespace shared

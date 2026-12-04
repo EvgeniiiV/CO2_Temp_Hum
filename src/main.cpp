@@ -13,6 +13,8 @@
 #include "console.h"
 #include "log.h"
 #include "net.h"
+#include "probe_settings.h"
+#include "probes.h"
 #include "scd41.h"
 #include "secrets_select.h"
 #include "sensor_settings.h"
@@ -49,13 +51,48 @@ static void setupWatchdog() {
   enableLoopWDT();
 }
 
-static void updateLed() {
+static void updateLeds() {
   using board_io::LedMode;
-  LedMode m = LedMode::Off;
-  if (net::state() == net::State::Portal) m = LedMode::FastBlink;
-  else if (g_scd41.status() == SensorStatus::Error || g_scd41.status() == SensorStatus::Missing) m = LedMode::DoubleFlash;
-  else if (!net::connected()) m = LedMode::SlowBlink;
-  board_io::setLed(m);
+
+  LedMode sys = LedMode::Off;
+  if (net::state() == net::State::Portal) sys = LedMode::FastBlink;
+  else if (!net::connected()) sys = LedMode::SlowBlink;
+  board_io::setLed(board_io::System, sys);
+
+  // CO2 traffic light; thresholds are re-read once a second (they change from the web UI)
+  static AppSettings app = shared::app();
+  static uint32_t lastAppRead = 0;
+  if (millis() - lastAppRead >= 1000) {
+    lastAppRead = millis();
+    app = shared::app();
+  }
+  LedMode green = LedMode::Off, yellow = LedMode::Off, red = LedMode::Off;
+  const SensorStatus st = g_scd41.status();
+  if (st == SensorStatus::Error || st == SensorStatus::Missing) {
+    yellow = LedMode::FastBlink;
+  } else if (!g_scd41.hasData() || g_scd41.last().warmup) {
+    green = LedMode::SlowBlink;
+  } else {
+    const uint16_t co2 = g_scd41.last().co2Ppm;
+    if (co2 < app.co2Good) green = LedMode::On;
+    else if (co2 < app.co2Fair) yellow = LedMode::On;
+    else if (co2 < app.co2Poor) red = LedMode::On;
+    else red = LedMode::SlowBlink;
+  }
+  board_io::setLed(board_io::Co2Green, green);
+  board_io::setLed(board_io::Co2Yellow, yellow);
+  board_io::setLed(board_io::Co2Red, red);
+
+  for (uint8_t i = 0; i < MAX_PROBES; i++) {
+    LedMode p = LedMode::Off;
+    switch (probes::reading(i).status) {
+      case ProbeStatus::Absent: p = LedMode::Off; break;
+      case ProbeStatus::Starting:
+      case ProbeStatus::Ok: p = LedMode::On; break;
+      case ProbeStatus::Error: p = LedMode::FastBlink; break;
+    }
+    board_io::setLed(board_io::Probe0 + i, p);
+  }
 }
 
 static bool mountFs() {
@@ -81,7 +118,16 @@ static void logNewReading() {
   const Co2Reading &r = g_scd41.last();
   if (r.seq == lastSeq) return;
   lastSeq = r.seq;
-  LOGI("meas", "CO2 %u ppm, T %.2f C, RH %.1f %%%s", r.co2Ppm, r.tempC, r.rhPct, r.warmup ? " (warm-up)" : "");
+  char probesStr[16 * MAX_PROBES + 1] = "";
+  size_t n = 0;
+  for (uint8_t i = 0; i < MAX_PROBES; i++) {
+    const ProbeReading &p = probes::reading(i);
+    if (p.hasValue) n += snprintf(probesStr + n, sizeof(probesStr) - n, ", P%u %.2f C", i + 1, p.tempC);
+    else n += snprintf(probesStr + n, sizeof(probesStr) - n, ", P%u --", i + 1);
+    if (n >= sizeof(probesStr)) break;
+  }
+  LOGI("meas", "CO2 %u ppm, T %.2f C, RH %.1f %%%s%s", r.co2Ppm, r.tempC, r.rhPct, probesStr,
+       r.warmup ? " (warm-up)" : "");
 }
 
 static void logStatusChange() {
@@ -110,9 +156,15 @@ void setup() {
   const AppSettings app = app_settings::load();
   const SensorSettings sensor = settings::loadSensor();
   shared::begin(app, sensor);
+  ProbeSettings probeCfg[MAX_PROBES];
+  for (uint8_t i = 0; i < MAX_PROBES; i++) {
+    probeCfg[i] = probe_settings::load(i);
+    shared::setProbeSettings(i, probeCfg[i]);
+  }
   auth::begin();
 
   g_scd41.begin(Wire, I2C_SDA_PIN, I2C_SCL_PIN, I2C_FREQ_HZ, sensor);
+  probes::begin(probeCfg, app.probeResolution);
   console::begin(g_scd41);
   net::begin(app.hostname, app.tz);
   LOGI(TAG, "type 'help' for console commands");
@@ -125,6 +177,21 @@ static void serviceShared() {
     lastPublish = millis();
     shared::publishLive(g_scd41);
   }
+  for (uint8_t i = 0; i < MAX_PROBES; i++) {
+    ProbeSettings ps;
+    if (shared::takePendingProbeSettings(i, ps)) probes::applySettings(i, ps);
+  }
+  const uint32_t changed = probes::takeSettingsChangedMask();
+  for (uint8_t i = 0; i < MAX_PROBES; i++) {
+    if (changed & (1u << i)) shared::setProbeSettings(i, probes::settings(i));
+  }
+  if (shared::takePendingRescan()) probes::rescan();
+  static uint32_t lastResCheck = 0;
+  if (millis() - lastResCheck >= 1000) {
+    lastResCheck = millis();
+    probes::setResolution(shared::app().probeResolution);
+  }
+
   SensorSettings s;
   if (shared::takePendingSensorSettings(s)) {
     LOGI(TAG, "applying new sensor settings");
@@ -163,10 +230,11 @@ static void serviceShared() {
 void loop() {
   net::loop();
   g_scd41.loop();
+  probes::loop();
   serviceShared();
   board_io::loop();
   if (board_io::longPressed()) net::requestPortal();
-  updateLed();
+  updateLeds();
   logStatusChange();
   logNewReading();
   console::loop();

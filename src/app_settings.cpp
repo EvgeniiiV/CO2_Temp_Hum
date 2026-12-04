@@ -11,7 +11,7 @@ static const char *NS_APP = "app";
 bool operator==(const AppSettings &a, const AppSettings &b) {
   return a.co2Good == b.co2Good && a.co2Fair == b.co2Fair && a.co2Poor == b.co2Poor &&
          strcmp(a.hostname, b.hostname) == 0 && strcmp(a.tz, b.tz) == 0 && a.readPublic == b.readPublic &&
-         a.historyDays == b.historyDays;
+         a.historyDays == b.historyDays && a.probeResolution == b.probeResolution;
 }
 
 bool validCo2Thresholds(int32_t good, int32_t fair, int32_t poor) {
@@ -69,6 +69,8 @@ AppSettings app_settings::load() {
   s.readPublic = p.getBool("rpub", s.readPublic);
   const uint8_t d = p.getUChar("hdays", s.historyDays);
   if (validHistoryDays(d)) s.historyDays = d;
+  const uint8_t res = p.getUChar("pres", s.probeResolution);
+  if (res >= 9 && res <= 12) s.probeResolution = res;
   p.end();
   return s;
 }
@@ -86,6 +88,7 @@ bool app_settings::save(const AppSettings &s) {
   ok &= p.putString("tz", s.tz) > 0;
   ok &= p.putBool("rpub", s.readPublic) > 0;
   ok &= p.putUChar("hdays", s.historyDays) > 0;
+  ok &= p.putUChar("pres", s.probeResolution) > 0;
   p.end();
   if (!ok) LOGE(TAG, "NVS write failed");
   return ok;
