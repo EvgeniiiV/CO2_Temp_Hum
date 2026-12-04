@@ -11,6 +11,7 @@
 #include "board_io.h"
 #include "config.h"
 #include "console.h"
+#include "history.h"
 #include "log.h"
 #include "net.h"
 #include "probe_settings.h"
@@ -130,6 +131,30 @@ static void logNewReading() {
        r.warmup ? " (warm-up)" : "");
 }
 
+// Feed every new sample into the minute accumulator (SCD41 warm-up samples excluded).
+static void feedHistory() {
+  static uint32_t lastCo2Seq = 0;
+  static uint32_t lastProbeSeq[MAX_PROBES] = {};
+  const Co2Reading &r = g_scd41.last();
+  if (r.seq != lastCo2Seq) {
+    lastCo2Seq = r.seq;
+    if (!r.warmup) history::addAir(r.co2Ppm, r.tempC, r.rhPct);
+  }
+  for (uint8_t i = 0; i < MAX_PROBES; i++) {
+    const ProbeReading &p = probes::reading(i);
+    if (p.seq != lastProbeSeq[i]) {
+      lastProbeSeq[i] = p.seq;
+      if (p.hasValue) history::addProbe(i, p.tempC);
+    }
+  }
+}
+
+// Planned restart: save the unsaved history first.
+static void requestPortalSaved() {
+  history::flush();
+  net::requestPortal();
+}
+
 static void logStatusChange() {
   static SensorStatus prev = SensorStatus::Starting;
   const SensorStatus cur = g_scd41.status();
@@ -152,6 +177,7 @@ void setup() {
     LOGW(TAG, "include/secrets.h not found, using example secrets - change them before deploying");
   }
   mountFs();
+  history::begin();
 
   const AppSettings app = app_settings::load();
   const SensorSettings sensor = settings::loadSensor();
@@ -214,11 +240,15 @@ static void serviceShared() {
   switch (shared::takePendingAction()) {
     case PendingAction::Reboot:
       LOGW(TAG, "reboot requested from web");
+      history::flush();
       delay(100);
       ESP.restart();
       break;
     case PendingAction::Portal:
-      net::requestPortal();
+      requestPortalSaved();
+      break;
+    case PendingAction::HistoryReset:
+      history::reset();
       break;
     case PendingAction::None:
       break;
@@ -231,9 +261,11 @@ void loop() {
   net::loop();
   g_scd41.loop();
   probes::loop();
+  feedHistory();
+  history::loop();
   serviceShared();
   board_io::loop();
-  if (board_io::longPressed()) net::requestPortal();
+  if (board_io::longPressed()) requestPortalSaved();
   updateLeds();
   logStatusChange();
   logNewReading();

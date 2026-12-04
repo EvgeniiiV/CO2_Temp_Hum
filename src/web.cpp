@@ -7,11 +7,14 @@
 #include <LittleFS.h>
 #include <WiFi.h>
 #include <math.h>
+
+#include <memory>
 #include <time.h>
 
 #include "auth.h"
 #include "log.h"
 #include "ds18b20_parse.h"
+#include "history.h"
 #include "net.h"
 #include "probe_settings.h"
 #include "probes.h"
@@ -172,6 +175,210 @@ static void handlePostProbe(AsyncWebServerRequest *req, JsonVariant &body, uint8
   sendJson(req, 200, doc);
 }
 
+// ------------------------------------------------------------------ history
+
+static constexpr uint32_t HISTORY_RANGE_MIN = 600;
+static constexpr uint32_t HISTORY_RANGE_MAX = 31UL * 86400UL;
+static constexpr size_t READ_BATCH = 64;
+
+static uint32_t paramU32(AsyncWebServerRequest *req, const char *name, uint32_t def) {
+  if (!req->hasParam(name)) return def;
+  const long v = req->getParam(name)->value().toInt();
+  return v > 0 ? (uint32_t)v : 0;
+}
+
+struct PointSink {
+  hist::Point *pts;
+  size_t n, cap;
+};
+
+static void collectPoint(void *ctx, const hist::Point &p) {
+  PointSink *s = (PointSink *)ctx;
+  if (s->n < s->cap) s->pts[s->n++] = p;
+}
+
+static void printNum(Print &o, float v, uint8_t decimals) {
+  if (isnan(v)) o.print("null");
+  else o.print(v, decimals);
+}
+
+static void printProbeNames(Print &o) {
+  JsonDocument d;
+  JsonArray a = d.to<JsonArray>();
+  for (uint8_t i = 0; i < MAX_PROBES; i++) a.add(String(shared::probeSettings(i).name));
+  serializeJson(d, o);
+}
+
+// GET /api/history?range=<s>&points=<n>: decimated, column-wise (uPlot format), null = no data.
+static void handleHistory(AsyncWebServerRequest *req) {
+  if (!allowRead(req)) return;
+  const uint32_t range = paramU32(req, "range", 86400);
+  uint32_t points = paramU32(req, "points", 600);
+  if (range < HISTORY_RANGE_MIN || range > HISTORY_RANGE_MAX) return sendError(req, 400, "range: 600..2678400 с");
+  if (points < 10) points = 10;
+  if (points > 1000) points = 1000;
+  if (!history::info().timeValid) {
+    JsonDocument doc;
+    doc["time_valid"] = false;
+    return sendJson(req, 200, doc);
+  }
+
+  const uint32_t to = (uint32_t)time(nullptr);
+  const uint32_t step = hist::stepFor(range, points);
+  const uint32_t from = hist::alignedFrom(to, range, step);  // fixed bucket grid between refreshes
+  PointSink sink = {(hist::Point *)malloc((points + 2) * sizeof(hist::Point)), 0, points + 2};
+  hist::Record *buf = (hist::Record *)malloc(READ_BATCH * sizeof(hist::Record));
+  if (!sink.pts || !buf) {
+    free(sink.pts);
+    free(buf);
+    return sendError(req, 503, "мало памяти, повторите позже");
+  }
+  hist::Decimator dec(from, to, step, collectPoint, &sink);
+  for (uint32_t after = from;;) {
+    const size_t got = history::read(after, to, buf, READ_BATCH);
+    if (!got) break;
+    for (size_t i = 0; i < got; i++) dec.add(buf[i]);
+    after = buf[got - 1].ts;
+  }
+  dec.finish();
+  free(buf);
+
+  AsyncResponseStream *res = req->beginResponseStream(JSON_MIME);
+  res->addHeader("Cache-Control", "no-store");
+  res->printf("{\"time_valid\":true,\"from\":%lu,\"to\":%lu,\"step\":%lu,\"names\":", (unsigned long)from,
+              (unsigned long)to, (unsigned long)dec.step());
+  printProbeNames(*res);
+  const size_t n = sink.n;
+  const hist::Point *p = sink.pts;
+  res->print(",\"t\":[");
+  for (size_t i = 0; i < n; i++) res->printf(i ? ",%lu" : "%lu", (unsigned long)p[i].ts);
+  res->print("],\"co2\":[");
+  for (size_t i = 0; i < n; i++) { if (i) res->print(','); printNum(*res, p[i].co2, 0); }
+  res->print("],\"temp\":[");
+  for (size_t i = 0; i < n; i++) { if (i) res->print(','); printNum(*res, p[i].temp, 2); }
+  res->print("],\"rh\":[");
+  for (size_t i = 0; i < n; i++) { if (i) res->print(','); printNum(*res, p[i].rh, 1); }
+  res->print("],\"p\":[");
+  for (uint8_t k = 0; k < MAX_PROBES; k++) {
+    res->print(k ? ",[" : "[");
+    for (size_t i = 0; i < n; i++) { if (i) res->print(','); printNum(*res, p[i].probe[k], 2); }
+    res->print(']');
+  }
+  res->print("]}");
+  free(sink.pts);
+  req->send(res);
+}
+
+// CSV for spreadsheet programs with Russian locale: ';' separator, decimal comma, UTF-8 BOM.
+struct CsvState {
+  uint32_t after = 0, to = 0;
+  bool headerDone = false;
+  bool done = false;
+  char line[256];           // header: 2 probe names of up to 47 bytes fit
+  size_t len = 0, off = 0;  // unsent part of `line`
+  hist::Record batch[16];
+  size_t bi = 0, bn = 0;    // next / count in `batch`
+};
+
+static size_t csvNum(char *out, size_t cap, float v, uint8_t decimals) {
+  if (isnan(v)) return 0;
+  const int n = snprintf(out, cap, "%.*f", decimals, v);
+  if (n <= 0 || (size_t)n >= cap) return 0;
+  for (int i = 0; i < n; i++) {
+    if (out[i] == '.') out[i] = ',';
+  }
+  return (size_t)n;
+}
+
+static void csvRecordLine(CsvState &s, const hist::Record &r) {
+  char *o = s.line;
+  const size_t cap = sizeof(s.line);
+  size_t n = 0;
+  const time_t t = r.ts;
+  struct tm lt;
+  localtime_r(&t, &lt);
+  n += strftime(o + n, cap - n, "%Y-%m-%d %H:%M", &lt);
+  n += snprintf(o + n, cap - n, ";%lu;", (unsigned long)r.ts);
+  if (r.co2 != hist::NO_CO2) n += snprintf(o + n, cap - n, "%u", r.co2);
+  o[n++] = ';';
+  n += csvNum(o + n, cap - n, hist::x100ToF(r.tempX100), 2);
+  o[n++] = ';';
+  n += csvNum(o + n, cap - n, r.rhX100 == hist::NO_U16 ? NAN : r.rhX100 / 100.0f, 1);
+  for (uint8_t i = 0; i < MAX_PROBES; i++) {
+    o[n++] = ';';
+    n += csvNum(o + n, cap - n, hist::x100ToF(r.probeX100[i]), 2);
+  }
+  o[n++] = '\r';
+  o[n++] = '\n';
+  s.len = n;
+  s.off = 0;
+}
+
+static void csvHeaderLine(CsvState &s) {
+  String h = "\xEF\xBB\xBF";  // UTF-8 BOM: Excel then reads the Cyrillic headers correctly
+  h += "Время;Unix;CO2, ppm;Температура, °C;Влажность, %";
+  for (uint8_t i = 0; i < MAX_PROBES; i++) {
+    String name = shared::probeSettings(i).name;
+    name.replace("\"", "\"\"");
+    h += ";\"" + name + ", °C\"";
+  }
+  h += "\r\n";
+  const size_t n = h.length() < sizeof(s.line) ? h.length() : sizeof(s.line) - 1;
+  memcpy(s.line, h.c_str(), n);
+  s.len = n;
+  s.off = 0;
+}
+
+// GET /api/export.csv?range=<s>: full one-minute resolution, streamed in chunks.
+static void handleExportCsv(AsyncWebServerRequest *req) {
+  if (!allowRead(req)) return;
+  const uint32_t range = paramU32(req, "range", 86400);
+  if (range < HISTORY_RANGE_MIN || range > HISTORY_RANGE_MAX) return sendError(req, 400, "range: 600..2678400 с");
+  if (!history::info().timeValid) return sendError(req, 409, "время ещё не синхронизировано");
+
+  auto st = std::make_shared<CsvState>();
+  st->to = (uint32_t)time(nullptr);
+  st->after = st->to - range;
+  AsyncWebServerResponse *res = req->beginChunkedResponse(
+      "text/csv; charset=utf-8", [st](uint8_t *out, size_t maxLen, size_t) -> size_t {
+        size_t n = 0;
+        while (n < maxLen) {
+          if (st->off < st->len) {
+            const size_t c = st->len - st->off < maxLen - n ? st->len - st->off : maxLen - n;
+            memcpy(out + n, st->line + st->off, c);
+            st->off += c;
+            n += c;
+            continue;
+          }
+          if (!st->headerDone) {
+            st->headerDone = true;
+            csvHeaderLine(*st);
+            continue;
+          }
+          if (st->done) break;
+          if (st->bi >= st->bn) {
+            st->bn = history::read(st->after, st->to, st->batch, 16);
+            st->bi = 0;
+            if (!st->bn) {
+              st->done = true;
+              break;
+            }
+            st->after = st->batch[st->bn - 1].ts;
+          }
+          csvRecordLine(*st, st->batch[st->bi++]);
+        }
+        return n;
+      });
+  char cd[80];
+  struct tm lt;
+  const time_t now = st->to;
+  localtime_r(&now, &lt);
+  strftime(cd, sizeof(cd), "attachment; filename=\"co2-history-%Y%m%d-%H%M.csv\"", &lt);
+  res->addHeader("Content-Disposition", cd);
+  res->addHeader("Cache-Control", "no-store");
+  req->send(res);
+}
+
 // ------------------------------------------------------------------ API: read
 
 static void handleNow(AsyncWebServerRequest *req) {
@@ -195,6 +402,13 @@ static void handleNow(AsyncWebServerRequest *req) {
   lv["good"] = app.co2Good;
   lv["fair"] = app.co2Fair;
   lv["poor"] = app.co2Poor;
+  const history::Info hi = history::info();
+  if (hi.co2Min7d) {
+    JsonObject m = doc["co2_min_7d"].to<JsonObject>();
+    m["value"] = hi.co2Min7d;
+    m["ts"] = hi.co2Min7dTs;
+    m["days"] = roundf(hi.co2Min7dDays * 10.0f) / 10.0f;
+  }
   JsonArray pr = doc["probes"].to<JsonArray>();
   for (uint8_t i = 0; i < MAX_PROBES; i++) fillProbe(pr.add<JsonObject>(), i, s.probes[i], shared::probeSettings(i), false);
   sendJson(req, 200, doc);
@@ -233,6 +447,16 @@ static void handleStatus(AsyncWebServerRequest *req) {
   sn["errors"] = s.errorCount;
   sn["last_error"] = s.lastError;
   sn["measuring_s"] = s.measuringSinceMs ? (millis() - s.measuringSinceMs) / 1000 : 0;
+
+  const history::Info hi = history::info();
+  JsonObject h = doc["history"].to<JsonObject>();
+  h["time_valid"] = hi.timeValid;
+  h["ram_records"] = hi.ringRecords;
+  h["files"] = hi.files;
+  h["bytes"] = hi.bytes;
+  h["oldest"] = hi.oldestTs;
+  h["last_flush"] = hi.lastFlushTs;
+  h["write_errors"] = hi.writeErrors;
 
   const FrcStatus f = shared::frc();
   if (f.state != FrcStatus::None) {
@@ -452,6 +676,16 @@ void web::begin() {
     h->setMaxContentLength(512);
     g_server->addHandler(h);
   }
+
+  g_server->on("/api/history", HTTP_GET, handleHistory);
+  g_server->on("/api/export.csv", HTTP_GET, handleExportCsv);
+  g_server->on("/api/history/reset", HTTP_POST, [](AsyncWebServerRequest *r) {
+    if (!auth::require(r)) return;
+    shared::queueAction(PendingAction::HistoryReset, 0);
+    JsonDocument doc;
+    doc["ok"] = true;
+    sendJson(r, 200, doc);
+  });
 
   g_server->on("/api/reboot", HTTP_POST, [](AsyncWebServerRequest *r) { handleAction(r, PendingAction::Reboot); });
   g_server->on("/api/wifi/portal", HTTP_POST, [](AsyncWebServerRequest *r) { handleAction(r, PendingAction::Portal); });

@@ -53,7 +53,6 @@ function co2Level(v, lv) {
 
 const PROBE_STATUS = { absent: 'не подключён', starting: 'запуск…', ok: 'в норме', error: 'ошибка' };
 
-function fmtT(v) { return (Math.round(v * 10) / 10).toFixed(1); }
 
 function probeSubText(p) {
   if (p.status === 'absent') return ['не подключён', false];
@@ -71,6 +70,7 @@ function showTab(name) {
   document.querySelectorAll('.tabs button').forEach((b) => b.setAttribute('aria-selected', b.dataset.tab === name));
   document.querySelectorAll('.tab').forEach((s) => { s.hidden = s.id !== 'tab-' + name; });
   if (name === 'settings') loadSettings();
+  if (name === 'charts') loadCharts();
   try { localStorage.setItem('tab', name); } catch (e) { /* private mode */ }
 }
 document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
@@ -97,6 +97,15 @@ async function refreshNow() {
       $('#co2level').textContent = 'нет данных';
     }
     renderProbeCards(d.probes || []);
+    const m7 = $('#m-min7');
+    if (d.co2_min_7d) {
+      const m = d.co2_min_7d;
+      m7.textContent = m.value + ' ppm, ' + new Date(m.ts * 1000).toLocaleString('ru-RU',
+        { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) +
+        (m.days < 6.9 ? ' (данные за ' + m.days.toFixed(1) + ' сут)' : '');
+    } else {
+      m7.textContent = 'пока нет данных';
+    }
     const st = $('#m-sensor');
     st.textContent = (SENSOR_STATUS[d.sensor] || d.sensor) + (d.sensor_error ? ' — ' + d.sensor_error : '');
     st.className = d.sensor === 'ok' ? '' : 'err';
@@ -116,7 +125,8 @@ function renderProbeCards(list) {
       box.appendChild(card);
     }
     card.querySelector('.p-name').textContent = p.name;
-    card.querySelector('.p-temp').textContent = p.temp !== undefined ? fmtT(p.temp) : '—';
+    // hundredths: the probe resolves 0.0625 C at 12 bit
+    card.querySelector('.p-temp').textContent = p.temp !== undefined ? p.temp.toFixed(2) : '—';
     const [text, bad] = probeSubText(p);
     const sub = card.querySelector('.p-sub');
     sub.textContent = text;
@@ -137,6 +147,13 @@ async function refreshStatus() {
     $('#d-heap').textContent = Math.round(s.heap_free / 1024) + ' КБ (минимум ' + Math.round(s.heap_min / 1024) + ' КБ)';
     $('#d-fs').textContent = Math.round(s.fs_used / 1024) + ' из ' + Math.round(s.fs_total / 1024) + ' КБ';
     $('#d-reset').textContent = s.reset_reason;
+    const h = s.history;
+    if (h) {
+      $('#hist-info').textContent = !h.time_valid ? 'Ожидание синхронизации времени — до неё история не записывается.'
+        : 'На устройстве: ' + h.files + ' файл(ов), ' + Math.round(h.bytes / 1024) + ' КБ' +
+          (h.oldest ? ', с ' + new Date(h.oldest * 1000).toLocaleDateString('ru-RU') : '') +
+          (h.write_errors ? '. Ошибок записи: ' + h.write_errors : '') + '. Сохраняется на flash раз в 15 минут.';
+    }
   } catch (e) { /* shown by refreshNow */ }
 }
 
@@ -229,6 +246,15 @@ async function loadProbes(fillValues) {
   }
 }
 
+$('#b-hist-reset').addEventListener('click', async () => {
+  if (!confirm('Удалить всю историю измерений с устройства? Это нельзя отменить.')) return;
+  try {
+    await api('/api/history/reset', {});
+    toast('История очищена');
+    setTimeout(refreshStatus, 1500);
+  } catch (e) { toast(e.message, true); }
+});
+
 $('#b-rescan').addEventListener('click', async () => {
   try {
     await api('/api/probes/rescan', {});
@@ -319,6 +345,101 @@ $('#b-wifi').addEventListener('click', async () => {
   } catch (e) { toast(e.message, true); }
 });
 
+// ---------------------------------------------------------------- charts
+
+const RU_DATE_NAMES = {
+  MMMM: ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября',
+    'ноября', 'декабря'],
+  MMM: ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'],
+  WWWW: ['воскресенье', 'понедельник', 'вторник', 'среда', 'четверг', 'пятница', 'суббота'],
+  WWW: ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'],
+};
+const PROBE_COLORS = ['#8b5cf6', '#0891b2', '#db2777', '#65a30d'];
+const charts = {};
+let chartRange = 86400;
+try { chartRange = +localStorage.getItem('range') || 86400; } catch (e) { /* private mode */ }
+
+function cssVar(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+
+function chartOpts(el, series) {
+  const axis = { stroke: cssVar('--muted'), grid: { stroke: cssVar('--border'), width: 1 },
+    ticks: { stroke: cssVar('--border'), width: 1 } };
+  return {
+    width: Math.max(260, el.clientWidth),
+    height: 220,
+    fmtDate: (tpl) => uPlot.fmtDate(tpl, RU_DATE_NAMES),
+    cursor: { sync: { key: 'co2hist' } },
+    scales: { x: { time: true } },
+    series: [{ label: 'Время' }].concat(series.map((s) => ({
+      label: s.label, stroke: s.color, width: 2, spanGaps: false,
+      value: (u, v) => (v == null ? '—' : v.toFixed(s.dec)),
+    }))),
+    axes: [Object.assign({}, axis), Object.assign({ size: 52 }, axis)],
+  };
+}
+
+function drawChart(id, data, series) {
+  const el = $('#' + id);
+  if (charts[id]) charts[id].destroy();
+  charts[id] = new uPlot(chartOpts(el, series), data, el);
+}
+
+// A gap of more than two buckets (device off, sensor missing) becomes a break in the line.
+function withGaps(d) {
+  const cols = [d.t, d.co2, d.temp, d.rh].concat(d.p);
+  const out = cols.map(() => []);
+  for (let i = 0; i < d.t.length; i++) {
+    if (i && d.t[i] - d.t[i - 1] > 2 * d.step) {
+      out[0].push(d.t[i - 1] + d.step);
+      for (let k = 1; k < cols.length; k++) out[k].push(null);
+    }
+    cols.forEach((c, k) => out[k].push(c[i]));
+  }
+  return out;
+}
+
+async function loadCharts() {
+  document.querySelectorAll('.periods button').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.range === chartRange));
+  $('#csv-link').href = '/api/export.csv?range=' + chartRange;
+  const st = $('#ch-status');
+  st.textContent = 'Загрузка…';
+  try {
+    const d = await api('/api/history?range=' + chartRange + '&points=600');
+    if (!d.time_valid) { st.textContent = 'Время ещё не синхронизировано, история пока не ведётся.'; return; }
+    const cols = withGaps(d);
+    const [t, co2, temp, rh] = cols;
+    const probeCols = cols.slice(4);
+    drawChart('ch-co2', [t, co2], [{ label: 'CO₂', color: cssVar('--accent'), dec: 0 }]);
+    const tSeries = [{ label: 'Воздух', color: cssVar('--poor'), dec: 1 }];
+    const tData = [t, temp];
+    probeCols.forEach((c, i) => {
+      if (c.some((v) => v != null)) {
+        tSeries.push({ label: d.names[i], color: PROBE_COLORS[i % PROBE_COLORS.length], dec: 2 });
+        tData.push(c);
+      }
+    });
+    drawChart('ch-temp', tData, tSeries);
+    drawChart('ch-rh', [t, rh], [{ label: 'Влажность', color: '#0ea5e9', dec: 0 }]);
+    st.textContent = d.t.length ? '' : 'За этот период данных пока нет: запись идёт раз в минуту.';
+  } catch (e) {
+    st.textContent = e.message;
+  }
+}
+
+document.querySelectorAll('.periods button').forEach((b) => b.addEventListener('click', () => {
+  chartRange = +b.dataset.range;
+  try { localStorage.setItem('range', chartRange); } catch (e) { /* private mode */ }
+  loadCharts();
+}));
+
+let resizeTimer = 0;
+window.addEventListener('resize', () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    Object.keys(charts).forEach((id) => charts[id].setSize({ width: Math.max(260, $('#' + id).clientWidth), height: 220 }));
+  }, 150);
+});
+
 // ---------------------------------------------------------------- start
 
 let initial = 'now';
@@ -328,6 +449,7 @@ refreshNow();
 refreshStatus();
 setInterval(() => { if (!document.hidden) refreshNow(); }, NOW_PERIOD_MS);
 setInterval(() => { if (!document.hidden) refreshStatus(); }, STATUS_PERIOD_MS);
+setInterval(() => { if (!document.hidden && !$('#tab-charts').hidden) loadCharts(); }, 60000);
 // live state lines of the probe forms (values the user is editing are left alone)
 setInterval(() => { if (!document.hidden && !$('#tab-settings').hidden) loadProbes(false); }, 10000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { refreshNow(); refreshStatus(); } });

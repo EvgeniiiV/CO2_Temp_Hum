@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Монитор CO2</title>
+<link rel="stylesheet" href="/vendor/uPlot.min.css">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -12,6 +13,7 @@
   <h1>Монитор CO<sub>2</sub></h1>
   <nav class="tabs" role="tablist">
     <button role="tab" data-tab="now" aria-selected="true">Сейчас</button>
+    <button role="tab" data-tab="charts" aria-selected="false">Графики</button>
     <button role="tab" data-tab="settings" aria-selected="false">Настройки</button>
   </nav>
 </header>
@@ -40,7 +42,27 @@
       <div><span>Датчик CO<sub>2</sub></span><b id="m-sensor">—</b></div>
       <div><span>Wi-Fi</span><b id="m-wifi">—</b></div>
       <div><span>Работает</span><b id="m-uptime">—</b></div>
+      <div><span>Минимум CO<sub>2</sub> за 7 суток</span><b id="m-min7">—</b></div>
     </div>
+  </section>
+
+  <!-- ======================= CHARTS ======================= -->
+  <section id="tab-charts" class="tab" hidden>
+    <div class="periods" role="group" aria-label="Период">
+      <button type="button" data-range="3600">1 ч</button>
+      <button type="button" data-range="21600">6 ч</button>
+      <button type="button" data-range="86400">24 ч</button>
+      <button type="button" data-range="604800">7 сут</button>
+      <button type="button" data-range="1209600">14 сут</button>
+      <button type="button" data-range="2592000">30 сут</button>
+    </div>
+    <p class="hint" id="ch-status"></p>
+    <div class="card chart"><div class="label">CO<sub>2</sub>, ppm</div><div id="ch-co2"></div></div>
+    <div class="card chart"><div class="label">Температура, °C</div><div id="ch-temp"></div></div>
+    <div class="card chart"><div class="label">Влажность, %</div><div id="ch-rh"></div></div>
+    <p class="hint">Нажатие на название в легенде скрывает или показывает линию. Выделение мышью по графику —
+      приближение, двойной щелчок — сброс.</p>
+    <div class="buttons"><a id="csv-link" class="button secondary" href="/api/export.csv">Скачать CSV за период</a></div>
   </section>
 
   <!-- ======================= SETTINGS ======================= -->
@@ -142,8 +164,11 @@
       <label>Срок хранения, суток
         <input type="number" name="history_days" min="1" max="30" required>
       </label>
-      <p class="hint">Запись истории появится на следующем этапе.</p>
-      <button type="submit">Сохранить</button>
+      <p class="hint" id="hist-info">—</p>
+      <div class="buttons">
+        <button type="submit">Сохранить</button>
+        <button type="button" id="b-hist-reset" class="danger">Очистить историю…</button>
+      </div>
     </form>
 
     <div class="card form">
@@ -194,6 +219,7 @@
 </template>
 
 <div id="toast" role="status" aria-live="polite"></div>
+<script src="/vendor/uPlot.min.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

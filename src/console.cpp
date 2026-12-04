@@ -5,6 +5,7 @@
 #include <WiFi.h>
 #include <time.h>
 
+#include "history.h"
 #include "log.h"
 #include "net.h"
 #include "probes.h"
@@ -123,6 +124,7 @@ static void execute(char *line) {
       Serial.println(F("time not set yet"));
     }
   } else if (!strcmp(cmd, "portal")) {
+    history::flush();
     net::requestPortal();
   } else if (!strcmp(cmd, "wdt")) {
     LOGW(TAG, "hanging the loop, watchdog should reset in ~%d s", WDT_TIMEOUT_S);
@@ -130,6 +132,7 @@ static void execute(char *line) {
     }
   } else if (!strcmp(cmd, "reboot")) {
     LOGI(TAG, "rebooting");
+    history::flush();
     Serial.flush();
     ESP.restart();
   } else {

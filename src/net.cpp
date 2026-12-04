@@ -12,6 +12,7 @@
 #include <time.h>
 
 #include "config.h"
+#include "history.h"
 #include "log.h"
 #include "portal_html.h"
 #include "secrets_select.h"
@@ -109,6 +110,7 @@ static void startServices() {
   ArduinoOTA.setPassword(SECRET_OTA_PASS);
   ArduinoOTA.setMdnsEnabled(false);  // we run mDNS ourselves
   ArduinoOTA.onStart([]() {
+    history::flush();  // save unsaved history before the update reboots us
     const bool fs = ArduinoOTA.getCommand() == U_SPIFFS;
     LOGW(TAG, "OTA start (%s)", fs ? "filesystem" : "firmware");
     if (fs) LittleFS.end();

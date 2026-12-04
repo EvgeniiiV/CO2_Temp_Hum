@@ -117,6 +117,23 @@ button[type="submit"], .buttons button {
 button.secondary { background: none; color: var(--accent); border: 1px solid var(--accent); }
 button.danger { background: var(--danger); }
 .buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+a.button {
+  display: inline-block; margin-top: 14px; padding: 10px 16px; border-radius: 8px;
+  text-decoration: none; font: inherit;
+}
+a.button.secondary { color: var(--accent); border: 1px solid var(--accent); }
+
+.periods { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 0; }
+.periods button {
+  padding: 8px 12px; font: inherit; cursor: pointer; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--card); color: var(--fg);
+}
+.periods button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.chart { padding: 12px 8px 8px; overflow: hidden; }
+.chart .label { padding: 0 8px; }
+.uplot { font-family: inherit; }
+.u-legend { color: var(--fg); font-size: 13px; }
+.u-legend .u-marker { border-radius: 2px; }
 button:disabled { opacity: .5; cursor: default; }
 
 #toast {

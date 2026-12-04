@@ -31,7 +31,7 @@ struct FrcStatus {
   char error[64] = "";
 };
 
-enum class PendingAction : uint8_t { None, Reboot, Portal };
+enum class PendingAction : uint8_t { None, Reboot, Portal, HistoryReset };
 
 namespace shared {
 
