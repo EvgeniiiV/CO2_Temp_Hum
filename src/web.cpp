@@ -197,6 +197,51 @@ static void collectPoint(void *ctx, const hist::Point &p) {
   if (s->n < s->cap) s->pts[s->n++] = p;
 }
 
+// Print into a fixed heap buffer (never grows). Excess output is dropped and flagged.
+class BufPrint : public Print {
+ public:
+  BufPrint(char *buf, size_t cap) : buf_(buf), cap_(buf ? cap : 0) {}
+  ~BufPrint() { free(buf_); }
+  bool ok() const { return buf_ != nullptr; }
+  bool overflow() const { return overflow_; }
+  size_t length() const { return len_; }
+  size_t write(uint8_t c) override { return write(&c, 1); }
+  size_t write(const uint8_t *data, size_t n) override {
+    if (len_ + n > cap_) {
+      overflow_ = true;
+      n = cap_ - len_;
+    }
+    memcpy(buf_ + len_, data, n);
+    len_ += n;
+    return n;
+  }
+  // Hand the buffer over (the caller frees it).
+  char *release() {
+    char *b = buf_;
+    buf_ = nullptr;
+    return b;
+  }
+
+ private:
+  char *buf_;
+  size_t cap_;
+  size_t len_ = 0;
+  bool overflow_ = false;
+};
+
+// Send a finished buffer without copying it; it is freed when the response is done.
+static void sendBuffer(AsyncWebServerRequest *req, const char *mime, BufPrint &out) {
+  const size_t len = out.length();
+  std::shared_ptr<char> data(out.release(), free);
+  AsyncWebServerResponse *res = req->beginResponse(mime, len, [data, len](uint8_t *dst, size_t maxLen, size_t index) -> size_t {
+    const size_t c = len - index < maxLen ? len - index : maxLen;
+    memcpy(dst, data.get() + index, c);
+    return c;
+  });
+  res->addHeader("Cache-Control", "no-store");
+  req->send(res);
+}
+
 static void printNum(Print &o, float v, uint8_t decimals) {
   if (isnan(v)) o.print("null");
   else o.print(v, decimals);
@@ -243,30 +288,41 @@ static void handleHistory(AsyncWebServerRequest *req) {
   dec.finish();
   free(buf);
 
-  AsyncResponseStream *res = req->beginResponseStream(JSON_MIME);
-  res->addHeader("Cache-Control", "no-store");
-  res->printf("{\"time_valid\":true,\"from\":%lu,\"to\":%lu,\"step\":%lu,\"names\":", (unsigned long)from,
-              (unsigned long)to, (unsigned long)dec.step());
-  printProbeNames(*res);
+  // One allocation of an upper bound of the size: growing a response stream piece by piece
+  // fragments the heap and, at ~30 KB, failed and hung the server (watchdog reboot).
   const size_t n = sink.n;
-  const hist::Point *p = sink.pts;
-  res->print(",\"t\":[");
-  for (size_t i = 0; i < n; i++) res->printf(i ? ",%lu" : "%lu", (unsigned long)p[i].ts);
-  res->print("],\"co2\":[");
-  for (size_t i = 0; i < n; i++) { if (i) res->print(','); printNum(*res, p[i].co2, 0); }
-  res->print("],\"temp\":[");
-  for (size_t i = 0; i < n; i++) { if (i) res->print(','); printNum(*res, p[i].temp, 2); }
-  res->print("],\"rh\":[");
-  for (size_t i = 0; i < n; i++) { if (i) res->print(','); printNum(*res, p[i].rh, 1); }
-  res->print("],\"p\":[");
-  for (uint8_t k = 0; k < MAX_PROBES; k++) {
-    res->print(k ? ",[" : "[");
-    for (size_t i = 0; i < n; i++) { if (i) res->print(','); printNum(*res, p[i].probe[k], 2); }
-    res->print(']');
+  const size_t perPoint = 11 + 6 + 8 + 6 + 8 * MAX_PROBES;  // ",<ts>" ",<co2>" ",<t>" ",<rh>" ",<probe>"
+  const size_t cap = n * perPoint + 256 + MAX_PROBES * (2 * PROBE_NAME_MAX + 8);
+  BufPrint out((char *)malloc(cap), cap);
+  if (!out.ok()) {
+    free(sink.pts);
+    return sendError(req, 503, "мало памяти, повторите позже");
   }
-  res->print("]}");
+  const hist::Point *p = sink.pts;
+  out.printf("{\"time_valid\":true,\"from\":%lu,\"to\":%lu,\"step\":%lu,\"names\":", (unsigned long)from,
+             (unsigned long)to, (unsigned long)dec.step());
+  printProbeNames(out);
+  out.print(",\"t\":[");
+  for (size_t i = 0; i < n; i++) out.printf(i ? ",%lu" : "%lu", (unsigned long)p[i].ts);
+  out.print("],\"co2\":[");
+  for (size_t i = 0; i < n; i++) { if (i) out.print(','); printNum(out, p[i].co2, 0); }
+  out.print("],\"temp\":[");
+  for (size_t i = 0; i < n; i++) { if (i) out.print(','); printNum(out, p[i].temp, 2); }
+  out.print("],\"rh\":[");
+  for (size_t i = 0; i < n; i++) { if (i) out.print(','); printNum(out, p[i].rh, 1); }
+  out.print("],\"p\":[");
+  for (uint8_t k = 0; k < MAX_PROBES; k++) {
+    out.print(k ? ",[" : "[");
+    for (size_t i = 0; i < n; i++) { if (i) out.print(','); printNum(out, p[i].probe[k], 2); }
+    out.print(']');
+  }
+  out.print("]}");
   free(sink.pts);
-  req->send(res);
+  if (out.overflow()) {
+    LOGE(TAG, "history response exceeded %u B", (unsigned)cap);
+    return sendError(req, 500, "ошибка формирования ответа");
+  }
+  sendBuffer(req, JSON_MIME, out);
 }
 
 // CSV for spreadsheet programs with Russian locale: ';' separator, decimal comma, UTF-8 BOM.
