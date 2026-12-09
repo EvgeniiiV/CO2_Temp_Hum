@@ -17,6 +17,8 @@ struct AppSettings {
   bool readPublic = true;  // GET of readings without password
   uint8_t historyDays = DEFAULT_HISTORY_DAYS;
   uint8_t probeResolution = DEFAULT_PROBE_RESOLUTION;  // DS18B20 bits, 9..12
+  uint8_t calWindowMin = DEFAULT_CAL_WINDOW_MIN;      // FRC stability window, minutes
+  uint8_t calMaxStdPpm = DEFAULT_CAL_MAX_STD_PPM;    // FRC stability limit, ppm std
 };
 
 bool operator==(const AppSettings &a, const AppSettings &b);

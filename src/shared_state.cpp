@@ -60,10 +60,10 @@ PendingAction shared::takePendingAction() {
   return a;
 }
 
-bool shared::takePendingFrc(uint16_t &targetPpm) {
+bool shared::takePendingFrc(FrcStatus &req) {
   Lock l;
   if (g_frc.state != FrcStatus::Pending) return false;
-  targetPpm = g_frc.targetPpm;
+  req = g_frc;
   return true;  // stays Pending until setFrcResult()
 }
 
@@ -114,11 +114,14 @@ FrcStatus shared::frc() {
   return g_frc;
 }
 
-void shared::queueFrc(uint16_t targetPpm) {
+bool shared::queueFrc(uint16_t targetPpm, uint16_t beforePpm) {
   Lock l;
+  if (g_frc.state == FrcStatus::Pending) return false;
   g_frc = FrcStatus();
   g_frc.state = FrcStatus::Pending;
   g_frc.targetPpm = targetPpm;
+  g_frc.beforePpm = beforePpm;
+  return true;
 }
 
 LiveSnapshot shared::live() {

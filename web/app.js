@@ -71,6 +71,7 @@ function showTab(name) {
   document.querySelectorAll('.tab').forEach((s) => { s.hidden = s.id !== 'tab-' + name; });
   if (name === 'settings') loadSettings();
   if (name === 'charts') loadCharts();
+  if (name === 'calib') loadCalib();
   try { localStorage.setItem('tab', name); } catch (e) { /* private mode */ }
 }
 document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
@@ -440,6 +441,161 @@ window.addEventListener('resize', () => {
   }, 150);
 });
 
+// ---------------------------------------------------------------- calibration tab
+
+let calData = null;      // last /api/calibration answer
+let calWaiting = false;  // a calibration was requested, waiting for its result
+
+const signed = (v) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(Math.round(v));
+
+function fmtMinSec(s) {
+  if (s >= 3600) return fmtDuration(s);
+  return Math.floor(s / 60) + ' мин ' + String(s % 60).padStart(2, '0') + ' с';
+}
+
+function calWhy(d) {
+  switch (d.block) {
+    case 'none': return '';
+    case 'busy': return 'Калибровка выполняется…';
+    case 'sensor': return 'Датчик CO₂ не в норме или прогревается.';
+    case 'run': return 'Датчик должен измерять без перерыва ' + Math.round(d.min_run_s / 60) + ' минут: осталось ' +
+      fmtMinSec(Math.max(0, d.min_run_s - d.run_s)) + '.';
+    case 'samples': return 'Набираются измерения для оценки стабильности: ' + d.stats.n + ' из ' + d.min_samples + '.';
+    case 'unstable': return 'Показания меняются: разброс ' + d.stats.std.toFixed(1) + ' ppm, нужно не больше ' +
+      d.max_std + ' ppm. Подождите.';
+  }
+  return d.block;
+}
+
+function showCalResult(text, cls) {
+  const r = $('#cal-result');
+  r.textContent = text;
+  r.className = 'cal-result' + (cls ? ' ' + cls : '');
+  r.hidden = !text;
+}
+
+function drawCalChart(d) {
+  const data = [d.t, d.v];
+  if (charts['ch-cal']) { charts['ch-cal'].setData(data); return; }
+  const el = $('#ch-cal');
+  const opts = chartOpts(el, [{ label: 'CO₂', color: cssVar('--accent'), dec: 0 }]);
+  opts.cursor = {};  // not synced with the history charts
+  opts.scales.x.range = (u, min, max) => {  // always the last 10 minutes
+    const end = max == null ? Date.now() / 1000 : max;
+    return [end - 600, end];
+  };
+  // at least ±20 ppm around the middle: the sensor noise of 1..2 ppm must not look like waves
+  opts.scales.y = { range: (u, min, max) => {
+    if (min == null) return [400, 450];
+    const mid = (min + max) / 2, half = Math.max((max - min) / 2 + 5, 20);
+    return [Math.floor(mid - half), Math.ceil(mid + half)];
+  } };
+  charts['ch-cal'] = new uPlot(opts, data, el);
+}
+
+async function refreshCalib() {
+  let d;
+  try {
+    d = await api('/api/calibration');
+  } catch (e) {
+    $('#cal-state').textContent = 'нет связи с устройством';
+    $('#cal-card').dataset.level = 'bad';
+    if (calWaiting) setTimeout(refreshCalib, 3000);  // the device restarts the sensor, keep asking
+    return;
+  }
+  calData = d;
+  $('#cal-co2').textContent = d.co2 !== undefined ? d.co2 : '—';
+  const card = $('#cal-card');
+  if (d.block === 'none') { card.dataset.level = 'good'; $('#cal-state').textContent = 'показания стабильны — можно калибровать'; }
+  else if (d.block === 'busy') { card.dataset.level = 'fair'; $('#cal-state').textContent = 'калибровка…'; }
+  else if (d.block === 'sensor') { card.dataset.level = 'bad'; $('#cal-state').textContent = 'датчик не готов'; }
+  else { card.dataset.level = 'fair'; $('#cal-state').textContent = 'ожидание стабильных показаний'; }
+
+  $('#cal-run').textContent = d.sensor === 'ok' ? fmtMinSec(d.run_s) : (SENSOR_STATUS[d.sensor] || d.sensor);
+  document.querySelectorAll('.cal-win').forEach((e) => { e.textContent = Math.round(d.window_s / 60); });
+  const has = d.stats.n > 0;
+  $('#cal-mean').textContent = has ? Math.round(d.stats.mean) + ' ppm (' + d.stats.n + ' изм.)' : '—';
+  const std = $('#cal-std');
+  std.textContent = has ? d.stats.std.toFixed(1) + ' ppm (порог ' + d.max_std + ')' : '—';
+  std.className = has && d.stats.std > d.max_std ? 'err' : '';
+  $('#b-cal').disabled = !d.ready || calWaiting;
+  $('#cal-why').textContent = calWhy(d);
+  drawCalChart(d);
+
+  if (calWaiting && d.frc && d.frc.state !== 'pending') {
+    calWaiting = false;
+    if (d.frc.state === 'ok') {
+      showCalResult('Готово: поправка ' + signed(d.frc.correction) + ' ppm (эталон ' + d.frc.target + ' ppm' +
+        (d.frc.before ? ', датчик показывал ' + d.frc.before + ' ppm' : '') + ').', 'ok');
+    } else {
+      showCalResult('Калибровка не удалась: ' + (d.frc.error || 'неизвестная ошибка'), 'err');
+    }
+    loadCalibLog();
+  } else if (calWaiting) {
+    setTimeout(refreshCalib, 1500);
+  }
+}
+
+async function loadCalibLog() {
+  try {
+    const d = await api('/api/calibration/log');
+    const tb = $('#cal-log');
+    tb.textContent = '';
+    d.entries.forEach((e) => {
+      const tr = document.createElement('tr');
+      const cells = [
+        e.ts ? new Date(e.ts * 1000).toLocaleString('ru-RU',
+          { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—',
+        e.target + ' ppm',
+        e.before ? e.before + ' ppm' : '—',
+      ];
+      cells.forEach((c) => { const td = document.createElement('td'); td.textContent = c; tr.appendChild(td); });
+      const td = document.createElement('td');
+      if (e.error !== undefined) { td.textContent = 'ошибка: ' + e.error; td.className = 'err'; }
+      else td.textContent = signed(e.correction) + ' ppm';
+      tr.appendChild(td);
+      tb.appendChild(tr);
+    });
+    tb.closest('table').hidden = !d.entries.length;
+    $('#cal-log-empty').hidden = d.entries.length > 0;
+  } catch (e) { /* the state line shows connection problems */ }
+}
+
+async function loadCalib() {
+  refreshCalib();
+  loadCalibLog();
+  try {
+    const s = await api('/api/settings');
+    fillForm('#f-calset', s);
+  } catch (e) { /* shown by refreshCalib */ }
+}
+
+$('#f-cal').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const target = Math.round(+e.target.elements.target.value);
+  if (!(target >= 350 && target <= 2000)) { toast('Эталон: от 350 до 2000 ppm', true); return; }
+  const mean = calData && calData.stats.n ? calData.stats.mean : 0;
+  const msg = 'Откалибровать датчик CO₂ по эталону ' + target + ' ppm?\n\n' +
+    (mean ? 'Сейчас датчик показывает в среднем ' + Math.round(mean) + ' ppm, поправка будет около ' +
+      signed(target - mean) + ' ppm.\n\n' : '') +
+    'Датчик перезапустится, около 20 секунд показаний не будет.';
+  if (!confirm(msg)) return;
+  calWaiting = true;
+  $('#b-cal').disabled = true;
+  showCalResult('Калибровка…', '');
+  try {
+    await api('/api/calibrate', { target });
+    setTimeout(refreshCalib, 1500);
+  } catch (err) {
+    calWaiting = false;
+    showCalResult(err.message, 'err');
+    refreshCalib();
+  }
+});
+
+onSubmit('#f-calset', (el) => ({ cal_window: +el.cal_window.value, cal_max_std: +el.cal_max_std.value }));
+$('#f-calset').addEventListener('submit', () => setTimeout(refreshCalib, 500));
+
 // ---------------------------------------------------------------- start
 
 let initial = 'now';
@@ -450,6 +606,7 @@ refreshStatus();
 setInterval(() => { if (!document.hidden) refreshNow(); }, NOW_PERIOD_MS);
 setInterval(() => { if (!document.hidden) refreshStatus(); }, STATUS_PERIOD_MS);
 setInterval(() => { if (!document.hidden && !$('#tab-charts').hidden) loadCharts(); }, 60000);
+setInterval(() => { if (!document.hidden && !$('#tab-calib').hidden && !calWaiting) refreshCalib(); }, NOW_PERIOD_MS);
 // live state lines of the probe forms (values the user is editing are left alone)
 setInterval(() => { if (!document.hidden && !$('#tab-settings').hidden) loadProbes(false); }, 10000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { refreshNow(); refreshStatus(); } });

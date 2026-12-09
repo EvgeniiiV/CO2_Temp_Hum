@@ -26,6 +26,7 @@ struct LiveSnapshot {
 struct FrcStatus {
   enum State : uint8_t { None, Pending, Ok, Failed } state = None;
   uint16_t targetPpm = 0;
+  uint16_t beforePpm = 0;  // sensor mean over the stability window when requested, 0 = unknown
   int16_t correctionPpm = 0;
   uint32_t atMs = 0;
   char error[64] = "";
@@ -47,8 +48,9 @@ bool takePendingProbeSettings(uint8_t idx, ProbeSettings &out);
 bool takePendingRescan();
 // The driver changed or applied probe settings: refresh the copy the web side reads.
 void setProbeSettings(uint8_t idx, const ProbeSettings &s);
-// Returns true (once) with the target if a forced recalibration was requested.
-bool takePendingFrc(uint16_t &targetPpm);
+// Returns true with the request if a forced recalibration is waiting (stays pending until
+// setFrcResult()).
+bool takePendingFrc(FrcStatus &req);
 void setFrcResult(const FrcStatus &r);
 
 // --- any task ---
@@ -62,7 +64,8 @@ ProbeSettings probeSettings(uint8_t idx);
 void setApp(const AppSettings &s);
 void queueSensorSettings(const SensorSettings &s);
 void queueAction(PendingAction a, uint32_t delayMs);
-void queueFrc(uint16_t targetPpm);
+// Returns false if a calibration is already pending.
+bool queueFrc(uint16_t targetPpm, uint16_t beforePpm);
 void queueProbeSettings(uint8_t idx, const ProbeSettings &s);
 void queueRescan();
 

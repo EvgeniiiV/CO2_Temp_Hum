@@ -51,8 +51,16 @@ constexpr int8_t PROBE_LED_PINS[MAX_PROBES] = {25, 26};
 // ---------- Sensor defaults ----------
 #define DEFAULT_TEMP_OFFSET_C 4.0f  // SCD4x factory default
 #define DEFAULT_ALTITUDE_M 300
-#define DEFAULT_ASC_ENABLED true
+#define DEFAULT_ASC_ENABLED false  // the room never airs out to outdoor level: calibrate outdoors (FRC)
 #define DEFAULT_ASC_TARGET_PPM 420
+
+// ---------- Calibration (FRC) stability check ----------
+// The SCD41 output is internally smoothed: in steady air the 5 s samples scatter by only
+// 1..2 ppm std (measured). A room drifting by ~90 ppm in 5 min gave 28..32 ppm std, breath
+// nearby gives more. 15 ppm over 5 min passes steady (also windy outdoor) air and rejects
+// drift; 5 min also covers the response time of a reference meter (~1..2 min).
+#define DEFAULT_CAL_WINDOW_MIN 5
+#define DEFAULT_CAL_MAX_STD_PPM 15
 
 // ---------- CO2 colour thresholds, ppm ----------
 #define DEFAULT_CO2_GOOD 800

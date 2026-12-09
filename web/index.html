@@ -14,6 +14,7 @@
   <nav class="tabs" role="tablist">
     <button role="tab" data-tab="now" aria-selected="true">Сейчас</button>
     <button role="tab" data-tab="charts" aria-selected="false">Графики</button>
+    <button role="tab" data-tab="calib" aria-selected="false">Калибровка</button>
     <button role="tab" data-tab="settings" aria-selected="false">Настройки</button>
   </nav>
 </header>
@@ -65,6 +66,71 @@
     <div class="buttons"><a id="csv-link" class="button secondary" href="/api/export.csv">Скачать CSV за период</a></div>
   </section>
 
+  <!-- ======================= CALIBRATION ======================= -->
+  <section id="tab-calib" class="tab" hidden>
+    <div class="hero card" id="cal-card">
+      <div class="label">CO<sub>2</sub> сейчас</div>
+      <div class="big"><span id="cal-co2">—</span><span class="unit">ppm</span></div>
+      <div class="level" id="cal-state">—</div>
+    </div>
+    <div class="card chart"><div class="label">CO<sub>2</sub> за последние 10 минут, ppm</div><div id="ch-cal"></div></div>
+    <div class="card meta">
+      <div><span>Датчик измеряет без перерыва</span><b id="cal-run">—</b></div>
+      <div><span>Среднее за <span class="cal-win">5</span> мин</span><b id="cal-mean">—</b></div>
+      <div><span>Разброс (σ) за <span class="cal-win">5</span> мин</span><b id="cal-std">—</b></div>
+    </div>
+
+    <form id="f-cal" class="card form">
+      <h2>Калибровка CO<sub>2</sub></h2>
+      <label>Эталон, ppm
+        <input type="number" name="target" min="350" max="2000" step="1" value="420" required>
+      </label>
+      <p class="hint">На улице, на свежем воздухе — 420 ppm.</p>
+      <button type="submit" id="b-cal" disabled>Откалибровать</button>
+      <p class="hint" id="cal-why"></p>
+      <p id="cal-result" class="cal-result" hidden></p>
+    </form>
+
+    <div class="card">
+      <h2 class="h2">Как калибровать</h2>
+      <ol class="steps">
+        <li><b>Лучше всего — на улице.</b> Поставьте прибор в тени, с подветренной стороны, подальше от дорог,
+          вытяжек, мангалов и людей. Эталон — 420 ppm.</li>
+        <li><b>По эталонному прибору</b> — поставьте приборы вплотную. Эталон должен быть заметно точнее SCD41
+          (у SCD41 ±50 ppm + 5 %), иначе калибровка не улучшит точность. Лучше при 400–600 ppm.</li>
+        <li>Не дышите на датчик: отойдите на 2–3 метра и смотрите показания с телефона.</li>
+        <li>Подождите не меньше 5 минут после включения или смены настроек. Кнопка станет активной, когда
+          показания успокоятся (разброс ниже порога).</li>
+        <li>После калибровки датчик перезапускается, первые 20 секунд — прогрев.</li>
+        <li>Автокалибровка (ASC) выключена: в квартире CO<sub>2</sub> не опускается до уличного уровня. Повторяйте
+          калибровку на улице раз в несколько месяцев или если показания на улице заметно отличаются от 420.</li>
+      </ol>
+    </div>
+
+    <div class="card">
+      <h2 class="h2">Журнал калибровок</h2>
+      <div class="table-wrap">
+        <table class="log">
+          <thead><tr><th>Дата</th><th>Эталон</th><th>Показание до</th><th>Поправка</th></tr></thead>
+          <tbody id="cal-log"></tbody>
+        </table>
+      </div>
+      <p class="hint" id="cal-log-empty">Калибровок пока не было.</p>
+    </div>
+
+    <form id="f-calset" class="card form">
+      <h2>Критерий стабильности</h2>
+      <div class="row2">
+        <label>Окно, мин<input type="number" name="cal_window" min="2" max="10" required></label>
+        <label>Порог разброса σ, ppm<input type="number" name="cal_max_std" min="3" max="50" required></label>
+      </div>
+      <p class="hint">Калибровать можно, если стандартное отклонение показаний за окно не больше порога.
+        В спокойном воздухе у SCD41 разброс 1–2 ppm, а медленный рост CO<sub>2</sub> в комнате даёт 25–30 ppm.
+        По умолчанию: 5 минут и 15 ppm.</p>
+      <button type="submit">Сохранить</button>
+    </form>
+  </section>
+
   <!-- ======================= SETTINGS ======================= -->
   <section id="tab-settings" class="tab" hidden>
     <form id="f-co2" class="card form">
@@ -90,7 +156,8 @@
       </label>
       <label class="check"><input type="checkbox" name="asc"> Автокалибровка (ASC)</label>
       <p class="hint">ASC считает минимум CO<sub>2</sub> за ~7 суток равным «наружному воздуху». Работает, только если
-        комната хотя бы раз в неделю проветривается до уличного уровня. Иначе выключите и калибруйте вручную.</p>
+        комната хотя бы раз в неделю проветривается до уличного уровня. Иначе держите выключенной и калибруйте
+        на улице (вкладка «Калибровка»). По умолчанию выключена.</p>
       <label>Целевое значение ASC, ppm
         <input type="number" name="asc_target" min="380" max="500" required>
       </label>

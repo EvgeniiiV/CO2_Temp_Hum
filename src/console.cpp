@@ -5,6 +5,7 @@
 #include <WiFi.h>
 #include <time.h>
 
+#include "calib.h"
 #include "history.h"
 #include "log.h"
 #include "net.h"
@@ -25,7 +26,7 @@ static void printHelp() {
                    "  alt <m>          altitude, 0..3000\n"
                    "  asc on|off       automatic self-calibration\n"
                    "  asctgt <ppm>     ASC baseline target, 380..500\n"
-                   "  frc <ppm>        forced recalibration (sensor in known air, >= 3 min)\n"
+                   "  frc <ppm>        forced recalibration, 350..2000 (known air, >= 3 min)\n"
                    "  reinit          re-initialise the sensor\n"
                    "  probes           DS18B20 sockets: status, ROM, values\n"
                    "  rescan           re-detect DS18B20 probes\n"
@@ -101,9 +102,14 @@ static void execute(char *line) {
     commit(s);
   } else if (!strcmp(cmd, "frc") && arg) {
     const long v = atol(arg);
-    if (v < 380 || v > 2000) { Serial.println(F("FRC target must be 380..2000 ppm")); return; }
-    shared::queueFrc((uint16_t)v);
-    Serial.println(F("FRC queued, see log"));
+    if (!calib::validTarget(v)) { Serial.println(F("FRC target must be 350..2000 ppm")); return; }
+    // The console skips the stability check (diagnostics); the web UI enforces it.
+    const calib::Stats st = calib::windowStats(shared::app().calWindowMin * 60UL);
+    if (!shared::queueFrc((uint16_t)v, st.n ? (uint16_t)lroundf(st.mean) : 0)) {
+      Serial.println(F("a calibration is already pending"));
+      return;
+    }
+    Serial.printf("FRC queued (mean %.0f ppm, std %.1f over %u samples), see log\n", st.mean, st.std, st.n);
   } else if (!strcmp(cmd, "reinit")) {
     g_sensor->requestReinit();
   } else if (!strcmp(cmd, "probes")) {

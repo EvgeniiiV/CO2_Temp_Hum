@@ -5,10 +5,12 @@
 #include <esp_flash.h>
 #include <esp_system.h>
 #include <esp_task_wdt.h>
+#include <time.h>
 
 #include "app_settings.h"
 #include "auth.h"
 #include "board_io.h"
+#include "calib.h"
 #include "config.h"
 #include "console.h"
 #include "history.h"
@@ -149,6 +151,44 @@ static void feedHistory() {
   }
 }
 
+// Raw samples for the calibration stability check. A measurement restart (settings change,
+// FRC, re-init) starts a new series: the old samples describe a different sensor state.
+static void feedCalib() {
+  static uint32_t lastSeq = 0;
+  static uint32_t lastSince = 0;
+  if (g_scd41.measuringSinceMs() != lastSince) {
+    lastSince = g_scd41.measuringSinceMs();
+    calib::clearSamples();
+  }
+  const Co2Reading &r = g_scd41.last();
+  if (r.seq == lastSeq) return;
+  lastSeq = r.seq;
+  if (!r.warmup) calib::addSample(r.co2Ppm, r.atMs);
+}
+
+static void runPendingFrc() {
+  FrcStatus r;
+  if (!shared::takePendingFrc(r)) return;
+  r.atMs = millis();
+  if (g_scd41.forceRecalibration(r.targetPpm, r.correctionPpm)) {
+    r.state = FrcStatus::Ok;
+  } else {
+    r.state = FrcStatus::Failed;
+    strlcpy(r.error, g_scd41.lastError(), sizeof(r.error));
+    LOGE(TAG, "FRC failed: %s", r.error);
+  }
+  shared::setFrcResult(r);
+
+  calib::LogEntry e;
+  e.ts = net::timeValid() ? (uint32_t)time(nullptr) : 0;
+  e.targetPpm = r.targetPpm;
+  e.beforePpm = r.beforePpm;
+  e.correctionPpm = r.correctionPpm;
+  e.ok = r.state == FrcStatus::Ok;
+  if (!e.ok) strlcpy(e.error, r.error, sizeof(e.error));
+  calib::appendLog(e);
+}
+
 // Planned restart: save the unsaved history first.
 static void requestPortalSaved() {
   history::flush();
@@ -178,6 +218,7 @@ void setup() {
   }
   mountFs();
   history::begin();
+  calib::begin();
 
   const AppSettings app = app_settings::load();
   const SensorSettings sensor = settings::loadSensor();
@@ -223,20 +264,7 @@ static void serviceShared() {
     LOGI(TAG, "applying new sensor settings");
     g_scd41.applySettings(s);
   }
-  uint16_t frcTarget = 0;
-  if (shared::takePendingFrc(frcTarget)) {
-    FrcStatus r;
-    r.targetPpm = frcTarget;
-    r.atMs = millis();
-    if (g_scd41.forceRecalibration(frcTarget, r.correctionPpm)) {
-      r.state = FrcStatus::Ok;
-    } else {
-      r.state = FrcStatus::Failed;
-      strlcpy(r.error, g_scd41.lastError(), sizeof(r.error));
-      LOGE(TAG, "FRC failed: %s", r.error);
-    }
-    shared::setFrcResult(r);
-  }
+  runPendingFrc();
   switch (shared::takePendingAction()) {
     case PendingAction::Reboot:
       LOGW(TAG, "reboot requested from web");
@@ -262,6 +290,7 @@ void loop() {
   g_scd41.loop();
   probes::loop();
   feedHistory();
+  feedCalib();
   history::loop();
   serviceShared();
   board_io::loop();

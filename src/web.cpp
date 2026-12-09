@@ -12,6 +12,7 @@
 #include <time.h>
 
 #include "auth.h"
+#include "calib.h"
 #include "log.h"
 #include "ds18b20_parse.h"
 #include "history.h"
@@ -437,6 +438,17 @@ static void handleExportCsv(AsyncWebServerRequest *req) {
 
 // ------------------------------------------------------------------ API: read
 
+static const char *const FRC_STATE[] = {"none", "pending", "ok", "failed"};
+
+static void fillFrc(JsonObject fo, const FrcStatus &f) {
+  fo["state"] = FRC_STATE[f.state];
+  fo["target"] = f.targetPpm;
+  if (f.beforePpm) fo["before"] = f.beforePpm;
+  if (f.state == FrcStatus::Ok) fo["correction"] = f.correctionPpm;
+  if (f.state == FrcStatus::Failed) fo["error"] = String(f.error);
+  if (f.atMs) fo["ago_s"] = (millis() - f.atMs) / 1000;
+}
+
 static void handleNow(AsyncWebServerRequest *req) {
   if (!allowRead(req)) return;
   const LiveSnapshot s = shared::live();
@@ -515,15 +527,7 @@ static void handleStatus(AsyncWebServerRequest *req) {
   h["write_errors"] = hi.writeErrors;
 
   const FrcStatus f = shared::frc();
-  if (f.state != FrcStatus::None) {
-    static const char *const FRC_STATE[] = {"none", "pending", "ok", "failed"};
-    JsonObject fo = doc["frc"].to<JsonObject>();
-    fo["state"] = FRC_STATE[f.state];
-    fo["target"] = f.targetPpm;
-    if (f.state == FrcStatus::Ok) fo["correction"] = f.correctionPpm;
-    if (f.state == FrcStatus::Failed) fo["error"] = String(f.error);
-    if (f.atMs) fo["ago_s"] = (millis() - f.atMs) / 1000;
-  }
+  if (f.state != FrcStatus::None) fillFrc(doc["frc"].to<JsonObject>(), f);
   sendJson(req, 200, doc);
 }
 
@@ -544,6 +548,8 @@ static void fillSettings(JsonObject doc) {
   doc["read_public"] = a.readPublic;
   doc["history_days"] = a.historyDays;
   doc["probe_resolution"] = a.probeResolution;
+  doc["cal_window"] = a.calWindowMin;
+  doc["cal_max_std"] = a.calMaxStdPpm;
 }
 
 static void handleGetSettings(AsyncWebServerRequest *req) {
@@ -625,6 +631,18 @@ static void handlePostSettings(AsyncWebServerRequest *req, JsonVariant &body) {
     if (!ds18b20::validResolution(v)) return sendError(req, 400, "разрешение щупов: 9..12 бит");
     a.probeResolution = v;
   }
+  if (!in["cal_window"].isNull()) {
+    if (!in["cal_window"].is<int>()) return sendError(req, 400, "окно стабильности: целое число минут");
+    const int32_t v = in["cal_window"].as<int>();
+    if (!calib::validWindow(v)) return sendError(req, 400, "окно стабильности: 2..10 мин");
+    a.calWindowMin = v;
+  }
+  if (!in["cal_max_std"].isNull()) {
+    if (!in["cal_max_std"].is<int>()) return sendError(req, 400, "порог разброса: целое число ppm");
+    const int32_t v = in["cal_max_std"].as<int>();
+    if (!calib::validMaxStd(v)) return sendError(req, 400, "порог разброса: 3..50 ppm");
+    a.calMaxStdPpm = v;
+  }
 
   const bool sensorChanged = !(s == oldS);
   const bool appChanged = !(a == oldA);
@@ -657,25 +675,127 @@ static void handlePassword(AsyncWebServerRequest *req, JsonVariant &body) {
   sendJson(req, 200, doc);
 }
 
-static constexpr uint16_t FRC_TARGET_MIN = 380;
-static constexpr uint16_t FRC_TARGET_MAX = 2000;
+// ------------------------------------------------------------------ calibration
 
-// Forced recalibration: body {"target": ppm}. Executed by the loop; poll /api/status "frc".
-static void handleFrc(AsyncWebServerRequest *req, JsonVariant &body) {
-  if (!auth::require(req)) return;
-  if (!body["target"].is<int>()) return sendError(req, 400, "укажите target, ppm");
-  const int t = body["target"].as<int>();
-  if (t < FRC_TARGET_MIN || t > FRC_TARGET_MAX) return sendError(req, 400, "target: 380..2000 ppm");
-  const LiveSnapshot s = shared::live();
-  const uint32_t runMs = s.measuringSinceMs ? millis() - s.measuringSinceMs : 0;
-  if (s.status != SensorStatus::Ok || runMs < Scd41::FRC_MIN_RUN_MS) {
-    char msg[160];
-    snprintf(msg, sizeof(msg), "датчик должен непрерывно измерять не меньше 3 минут (сейчас %lu с)",
-             (unsigned long)(runMs / 1000));
-    return sendError(req, 409, msg);
+// Everything the "may we calibrate now" decision needs, computed the same way for the
+// page (GET /api/calibration) and for the request itself (POST /api/calibrate).
+struct CalibState {
+  LiveSnapshot live;
+  uint32_t runS = 0;
+  uint32_t windowS = 0;
+  float maxStd = 0;
+  calib::Stats stats;
+  calib::Block block = calib::Block::Sensor;
+  FrcStatus frc;
+};
+
+static CalibState calibState() {
+  CalibState c;
+  c.live = shared::live();
+  const AppSettings a = shared::app();
+  c.windowS = a.calWindowMin * 60UL;
+  c.maxStd = a.calMaxStdPpm;
+  c.runS = c.live.measuringSinceMs ? (millis() - c.live.measuringSinceMs) / 1000 : 0;
+  c.stats = calib::windowStats(c.windowS);
+  c.frc = shared::frc();
+  const bool sensorOk = c.live.status == SensorStatus::Ok && c.live.hasData && !c.live.reading.warmup;
+  c.block = calib::readiness(sensorOk, c.frc.state == FrcStatus::Pending, c.runS, c.stats, c.windowS, c.maxStd);
+  return c;
+}
+
+static void handleCalibration(AsyncWebServerRequest *req) {
+  if (!allowRead(req)) return;
+  const CalibState c = calibState();
+
+  JsonDocument doc;
+  doc["sensor"] = sensorStatusName(c.live.status);
+  if (c.live.hasData) {
+    doc["co2"] = c.live.reading.co2Ppm;
+    doc["warmup"] = c.live.reading.warmup;
   }
-  shared::queueFrc((uint16_t)t);
-  LOGW(TAG, "FRC to %d ppm requested", t);
+  doc["run_s"] = c.runS;
+  doc["min_run_s"] = calib::MIN_RUN_S;
+  doc["window_s"] = c.windowS;
+  doc["max_std"] = c.maxStd;
+  doc["min_samples"] = calib::minSamples(c.windowS);
+  JsonObject st = doc["stats"].to<JsonObject>();
+  st["n"] = c.stats.n;
+  if (c.stats.n) {
+    st["mean"] = roundf(c.stats.mean * 10.0f) / 10.0f;
+    st["std"] = round2(c.stats.std);
+  }
+  doc["ready"] = c.block == calib::Block::None;
+  doc["block"] = calib::blockName(c.block);
+  doc["target_min"] = calib::TARGET_MIN_PPM;
+  doc["target_max"] = calib::TARGET_MAX_PPM;
+  if (c.frc.state != FrcStatus::None) fillFrc(doc["frc"].to<JsonObject>(), c.frc);
+
+  // Raw samples for the live chart: Unix time when the clock is set, else seconds since boot.
+  static calib::Sample buf[calib::SAMPLE_CAPACITY];  // only the AsyncTCP task gets here
+  const size_t n = calib::samples(buf, calib::SAMPLE_CAPACITY);
+  const bool tv = net::timeValid();
+  const uint32_t nowMs = millis();
+  const long long nowS = tv ? (long long)time(nullptr) : (long long)(nowMs / 1000);
+  JsonArray t = doc["t"].to<JsonArray>();
+  JsonArray v = doc["v"].to<JsonArray>();
+  for (size_t i = 0; i < n; i++) {
+    t.add(nowS - (long long)((nowMs - buf[i].atMs) / 1000));
+    v.add(buf[i].co2);
+  }
+  doc["time_valid"] = tv;
+  sendJson(req, 200, doc);
+}
+
+static void handleCalibrationLog(AsyncWebServerRequest *req) {
+  if (!allowRead(req)) return;
+  static calib::LogEntry buf[calib::LOG_CAPACITY];  // only the AsyncTCP task gets here
+  const size_t n = calib::readLog(buf, calib::LOG_CAPACITY);
+  JsonDocument doc;
+  JsonArray arr = doc["entries"].to<JsonArray>();
+  for (size_t i = 0; i < n; i++) {
+    JsonObject o = arr.add<JsonObject>();
+    o["ts"] = buf[i].ts;
+    o["target"] = buf[i].targetPpm;
+    if (buf[i].beforePpm) o["before"] = buf[i].beforePpm;
+    if (buf[i].ok) o["correction"] = buf[i].correctionPpm;
+    else o["error"] = String(buf[i].error);
+  }
+  sendJson(req, 200, doc);
+}
+
+// Forced recalibration: body {"target": ppm}. Accepted only when the sensor has been
+// measuring long enough and the readings are stable; executed by the loop task.
+// Poll GET /api/calibration until "frc.state" is no longer "pending".
+static void handleCalibrate(AsyncWebServerRequest *req, JsonVariant &body) {
+  if (!auth::require(req)) return;
+  if (!body["target"].is<int>()) return sendError(req, 400, "укажите эталонное значение, целое число ppm");
+  const int t = body["target"].as<int>();
+  if (!calib::validTarget(t)) {
+    char msg[96];
+    snprintf(msg, sizeof(msg), "эталон должен быть от %u до %u ppm", calib::TARGET_MIN_PPM, calib::TARGET_MAX_PPM);
+    return sendError(req, 400, msg);
+  }
+  const CalibState c = calibState();
+  char msg[200];
+  switch (c.block) {
+    case calib::Block::None: break;
+    case calib::Block::Busy: return sendError(req, 409, "калибровка уже выполняется");
+    case calib::Block::Sensor: return sendError(req, 409, "датчик CO2 не в норме или прогревается");
+    case calib::Block::Run:
+      snprintf(msg, sizeof(msg), "датчик должен измерять без перерыва не меньше %lu мин (сейчас %lu с)",
+               (unsigned long)(calib::MIN_RUN_S / 60), (unsigned long)c.runS);
+      return sendError(req, 409, msg);
+    case calib::Block::FewSamples:
+      snprintf(msg, sizeof(msg), "мало измерений для оценки стабильности: %u из %u", c.stats.n,
+               calib::minSamples(c.windowS));
+      return sendError(req, 409, msg);
+    case calib::Block::Unstable:
+      snprintf(msg, sizeof(msg), "показания нестабильны: разброс %.1f ppm при пороге %.0f ppm", c.stats.std, c.maxStd);
+      return sendError(req, 409, msg);
+  }
+  const uint16_t before = (uint16_t)lroundf(c.stats.mean);
+  if (!shared::queueFrc((uint16_t)t, before)) return sendError(req, 409, "калибровка уже выполняется");
+  LOGW(TAG, "FRC to %d ppm requested (mean %u ppm, std %.1f, n %u)", t, before, c.stats.std, c.stats.n);
   JsonDocument doc;
   doc["ok"] = true;
   sendJson(req, 202, doc);
@@ -717,10 +837,12 @@ void web::begin() {
   pwPost->setMaxContentLength(256);
   g_server->addHandler(pwPost);
 
-  auto *frcPost = new AsyncCallbackJsonWebHandler("/api/calibrate/frc", handleFrc);
-  frcPost->setMethod(HTTP_POST);
-  frcPost->setMaxContentLength(128);
-  g_server->addHandler(frcPost);
+  auto *calPost = new AsyncCallbackJsonWebHandler("/api/calibrate", handleCalibrate);
+  calPost->setMethod(HTTP_POST);
+  calPost->setMaxContentLength(128);
+  g_server->addHandler(calPost);
+  g_server->on("/api/calibration/log", HTTP_GET, handleCalibrationLog);
+  g_server->on("/api/calibration", HTTP_GET, handleCalibration);
 
   g_server->on("/api/probes", HTTP_GET, handleGetProbes);
   g_server->on("/api/probes/rescan", HTTP_POST, handleRescan);
