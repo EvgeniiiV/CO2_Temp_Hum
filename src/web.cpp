@@ -148,6 +148,10 @@ static void handlePostProbe(AsyncWebServerRequest *req, JsonVariant &body, uint8
     if (!in["offset"].is<float>()) return sendError(req, 400, "поправка: число");
     const float v = in["offset"].as<float>();
     if (!validProbeOffset(v)) return sendError(req, 400, "поправка щупа: −10..+10 °C");
+    // the offset is stored for the probe itself (by ROM code), so one must be plugged in
+    if (v != ps.offsetC && shared::live().probes[idx].rom == 0) {
+      return sendError(req, 409, "поправку можно задать только подключённому щупу");
+    }
     ps.offsetC = v;
   }
   const char *boolKeys[] = {"alarm_lo_on", "alarm_hi_on"};

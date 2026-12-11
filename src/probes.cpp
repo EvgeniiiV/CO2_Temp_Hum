@@ -4,6 +4,7 @@
 
 #include "ds18b20_parse.h"
 #include "log.h"
+#include "probe_offsets.h"
 
 static const char *TAG = "probes";
 
@@ -32,12 +33,16 @@ static void romToStr(uint64_t rom, char *out, size_t len) {
 
 namespace {
 
+// Offsets of all known probes by ROM code (loop task only).
+probe_offsets::Table g_offsets;
+
 class Socket {
  public:
   void begin(uint8_t idx, int8_t pin, const ProbeSettings &s) {
     idx_ = idx;
     pin_ = pin;
     settings_ = s;
+    settings_.offsetC = probe_offsets::lookup(g_offsets, s.rom);  // until the probe is detected
     ow_.begin((uint8_t)pin);
     nextCycleAt_ = millis() + 200u * idx;  // stagger sockets
   }
@@ -60,6 +65,13 @@ class Socket {
   void apply(const ProbeSettings &in) {
     ProbeSettings s = in;
     s.rom = settings_.rom;  // the ROM binding is owned by the driver
+    // The offset belongs to the probe now in the socket; without one it cannot be bound.
+    if (haveRom_ && r_.rom) {
+      if (probe_offsets::set(g_offsets, r_.rom, s.offsetC)) probe_offsets::save(g_offsets);
+    } else if (s.offsetC != settings_.offsetC) {
+      LOGW(TAG, "socket %u: no probe, offset change ignored", idx_ + 1);
+      s.offsetC = settings_.offsetC;
+    }
     settings_ = s;
     if (r_.hasValue) r_.tempC = r_.rawC + settings_.offsetC;
     updateAlarm();
@@ -123,12 +135,11 @@ class Socket {
     needDetect_ = false;
     configured_ = false;
 
-    if (settings_.rom != id) {
-      if (settings_.rom != 0 && settings_.offsetC != 0.0f) {
-        LOGW(TAG, "socket %u: different probe, offset %.2f C was for another probe - reset to 0", idx_ + 1,
-             settings_.offsetC);
-        settings_.offsetC = 0.0f;
-      }
+    // The probe brings its own offset, whichever socket it is plugged into.
+    const float off = probe_offsets::lookup(g_offsets, id);
+    if (settings_.rom != id || settings_.offsetC != off) {
+      if (settings_.offsetC != off) LOGI(TAG, "socket %u: probe %s, offset %+.2f C", idx_ + 1, romStr, off);
+      settings_.offsetC = off;
       settings_.rom = id;
       probe_settings::save(idx_, settings_);
       changed_ = true;
@@ -243,6 +254,20 @@ uint8_t g_bits = DEFAULT_PROBE_RESOLUTION;
 
 void probes::begin(const ProbeSettings settings[MAX_PROBES], uint8_t resolutionBits) {
   g_bits = ds18b20::validResolution(resolutionBits) ? resolutionBits : DEFAULT_PROBE_RESOLUTION;
+  g_offsets = probe_offsets::load();
+  // Migration from per-socket offsets (firmware <= 0.7.0): move them to their probes.
+  bool migrated = false;
+  for (uint8_t i = 0; i < MAX_PROBES; i++) {
+    const ProbeSettings &s = settings[i];
+    if (s.rom && s.offsetC != 0.0f && !probe_offsets::contains(g_offsets, s.rom)) {
+      migrated |= probe_offsets::set(g_offsets, s.rom, s.offsetC);
+    }
+  }
+  if (migrated) {
+    probe_offsets::save(g_offsets);
+    LOGI(TAG, "socket offsets moved to the probe offset table");
+  }
+  LOGI(TAG, "offsets known for %u probe(s)", g_offsets.n);
   for (uint8_t i = 0; i < MAX_PROBES; i++) g_sockets[i].begin(i, PROBE_PINS[i], settings[i]);
   LOGI(TAG, "%u socket(s), %u-bit resolution, poll every %lu s", (unsigned)MAX_PROBES, g_bits,
        (unsigned long)(PROBE_POLL_MS / 1000));

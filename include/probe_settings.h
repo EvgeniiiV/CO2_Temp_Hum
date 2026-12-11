@@ -1,8 +1,9 @@
 #pragma once
 
 // Per-socket settings of the DS18B20 probes, persisted in NVS (namespace "probes").
-// Name and alarm limits belong to the socket; the offset belongs to the physical probe,
-// so it is reset when a probe with a different ROM code appears in the socket.
+// Name and alarm limits belong to the socket. The offset belongs to the physical probe and
+// is kept in the ROM-keyed table (probe_offsets.h); offsetC here is the offset of the probe
+// currently in the socket, filled in by the driver.
 
 #include <stddef.h>
 #include <stdint.h>
