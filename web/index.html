@@ -5,6 +5,10 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Монитор CO2</title>
+<script>
+  // theme before the first paint (no flash): "light" / "dark" chosen in settings, else the system one
+  try { var t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
+</script>
 <link rel="stylesheet" href="/vendor/uPlot.min.css">
 <link rel="stylesheet" href="/style.css">
 </head>
@@ -17,6 +21,7 @@
     <button role="tab" data-tab="calib" aria-selected="false">Калибровка</button>
     <button role="tab" data-tab="settings" aria-selected="false">Настройки</button>
   </nav>
+  <div id="offline" class="offline" role="alert" hidden>Нет связи с прибором — показаны последние полученные данные</div>
 </header>
 
 <main>
@@ -212,6 +217,18 @@
       <p class="hint">Изменение имени хоста или часового пояса применяется после перезагрузки.</p>
       <button type="submit">Сохранить</button>
     </form>
+
+    <div class="card form">
+      <h2>Оформление</h2>
+      <label>Тема
+        <select id="theme">
+          <option value="">Как в системе</option>
+          <option value="light">Светлая</option>
+          <option value="dark">Тёмная</option>
+        </select>
+      </label>
+      <p class="hint">Запоминается в этом браузере.</p>
+    </div>
 
     <form id="f-access" class="card form">
       <h2>Доступ</h2>

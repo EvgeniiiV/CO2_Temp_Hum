@@ -231,6 +231,10 @@ static void stopPortal() {
 // Survives a software reset (not power loss): asks the next boot to open the portal.
 RTC_NOINIT_ATTR static uint32_t g_portalRequest;
 static constexpr uint32_t PORTAL_REQUEST_MAGIC = 0xC02F0A11;
+// Set before the offline-watchdog reboot: the stored network did work, the router is just
+// down, so keep retrying it instead of opening the setup portal after a few attempts.
+RTC_NOINIT_ATTR static uint32_t g_offlineReboot;
+static constexpr uint32_t OFFLINE_REBOOT_MAGIC = 0xC02F0FF1;
 
 static void startPortal(const char *reason) {
   if (g_state == net::State::Portal) return;
@@ -278,6 +282,11 @@ void net::begin(const char *host, const char *tz) {
 
   const bool requested = g_portalRequest == PORTAL_REQUEST_MAGIC;
   g_portalRequest = 0;
+  if (g_offlineReboot == OFFLINE_REBOOT_MAGIC) {
+    g_everConnected = true;  // no portal fallback, see g_offlineReboot
+    LOGW(TAG, "restarted by the offline watchdog, waiting for the stored network");
+  }
+  g_offlineReboot = 0;
   const bool haveCreds = loadCredentials();
   if (!haveCreds || requested) {
     startPortal(haveCreds ? "button" : "no credentials");
@@ -356,6 +365,8 @@ void net::loop() {
         onConnected();
       } else if (now - g_stateSince > OFFLINE_REBOOT_MS) {
         LOGE(TAG, "offline for %lu min, rebooting", (unsigned long)(OFFLINE_REBOOT_MS / 60000));
+        history::flush();
+        g_offlineReboot = OFFLINE_REBOOT_MAGIC;
         delay(100);
         ESP.restart();
       } else if (now - lastTry > RECONNECT_PERIOD_MS) {

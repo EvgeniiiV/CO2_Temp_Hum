@@ -11,9 +11,11 @@
   --poor: #ea580c;
   --bad: #dc2626;
   --none: #9ca3af;
+  color-scheme: light;
 }
+/* Dark palette: the system preference unless "light" is chosen, or "dark" chosen explicitly. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #0f1115;
     --card: #191c22;
     --fg: #e5e7eb;
@@ -25,8 +27,29 @@
     --fair: #facc15;
     --poor: #fb923c;
     --bad: #f87171;
+    color-scheme: dark;
   }
 }
+:root[data-theme="dark"] {
+  --bg: #0f1115;
+  --card: #191c22;
+  --fg: #e5e7eb;
+  --muted: #9ca3af;
+  --border: #2b303a;
+  --accent: #60a5fa;
+  --danger: #f87171;
+  --good: #4ade80;
+  --fair: #facc15;
+  --poor: #fb923c;
+  --bad: #f87171;
+  color-scheme: dark;
+}
+
+.offline {
+  max-width: 688px; margin: 6px auto 8px; padding: 6px 10px; border-radius: 8px;
+  background: var(--danger); color: #fff; font-size: 14px;
+}
+.hero.stale .big, .metric.stale .mid { opacity: .45; }
 
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }

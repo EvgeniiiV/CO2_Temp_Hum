@@ -81,21 +81,27 @@ document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('cli
 async function refreshNow() {
   try {
     const d = await api('/api/now');
+    setOnline(true);
     const card = $('#co2card');
+    const sensorBad = d.sensor === 'error' || d.sensor === 'missing';
     if (d.co2 !== undefined) {
       $('#co2').textContent = d.co2;
       $('#temp').textContent = d.temp.toFixed(1);
       $('#rh').textContent = d.rh.toFixed(0);
-      const [key, text] = co2Level(d.co2, d.co2_levels);
-      card.dataset.level = key;
-      $('#co2level').textContent = d.warmup ? 'прогрев датчика…' : text;
       const stale = d.age_s > 30;
+      // old values of a lost sensor stay visible, but greyed out and without the colour level
+      const [key, text] = co2Level(d.co2, d.co2_levels);
+      card.dataset.level = sensorBad || stale ? '' : key;
+      $('#co2level').textContent = sensorBad ? 'датчик CO₂ не отвечает — последнее значение'
+        : stale ? 'нет свежих данных' : d.warmup ? 'прогрев датчика…' : text;
+      [card, $('#temp').closest('.metric'), $('#rh').closest('.metric')]
+        .forEach((c) => c.classList.toggle('stale', sensorBad || stale));
       const when = d.ts ? fmtTime(d.ts) : d.age_s + ' с назад';
       $('#m-time').textContent = when + (stale ? ' (устарело)' : '');
       $('#m-time').className = stale ? 'err' : '';
     } else {
       card.dataset.level = '';
-      $('#co2level').textContent = 'нет данных';
+      $('#co2level').textContent = sensorBad ? 'датчик CO₂ не отвечает' : 'нет данных';
     }
     renderProbeCards(d.probes || []);
     const m7 = $('#m-min7');
@@ -111,10 +117,14 @@ async function refreshNow() {
     st.textContent = (SENSOR_STATUS[d.sensor] || d.sensor) + (d.sensor_error ? ' — ' + d.sensor_error : '');
     st.className = d.sensor === 'ok' ? '' : 'err';
   } catch (e) {
+    setOnline(false);
     $('#m-sensor').textContent = 'нет связи с устройством';
     $('#m-sensor').className = 'err';
   }
 }
+
+// Banner while the device does not answer (Wi-Fi lost, rebooting, out of range).
+function setOnline(ok) { $('#offline').hidden = ok; }
 
 function renderProbeCards(list) {
   const box = $('#probes');
@@ -595,6 +605,28 @@ $('#f-cal').addEventListener('submit', async (e) => {
 
 onSubmit('#f-calset', (el) => ({ cal_window: +el.cal_window.value, cal_max_std: +el.cal_max_std.value }));
 $('#f-calset').addEventListener('submit', () => setTimeout(refreshCalib, 500));
+
+// ---------------------------------------------------------------- theme
+
+// Charts take their colours from CSS variables when created: rebuild them for a new theme.
+function resetCharts() {
+  Object.keys(charts).forEach((id) => { charts[id].destroy(); delete charts[id]; });
+  if (!$('#tab-charts').hidden) loadCharts();
+  if (!$('#tab-calib').hidden) refreshCalib();
+}
+
+(() => {
+  const sel = $('#theme');
+  try { sel.value = localStorage.getItem('theme') || ''; } catch (e) { /* private mode */ }
+  sel.addEventListener('change', () => {
+    const t = sel.value;
+    if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme;
+    try { if (t) localStorage.setItem('theme', t); else localStorage.removeItem('theme'); } catch (e) { /* private mode */ }
+    resetCharts();
+  });
+  const mq = window.matchMedia('(prefers-color-scheme: dark)');
+  if (mq.addEventListener) mq.addEventListener('change', () => { if (!sel.value) resetCharts(); });
+})();
 
 // ---------------------------------------------------------------- start
 
